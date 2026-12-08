@@ -1,0 +1,239 @@
+name: Chikitsa CI/CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: 'Optional target to deploy manually'
+        required: false
+        default: 'staging'
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  backend-ci:
+    name: Backend Lint, Typecheck, Tests & Audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.7'
+          cache: 'pip'
+          cache-dependency-path: backend/requirements-dev.txt
+
+      - name: Install backend dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check --config pyproject.toml .
+
+      - name: Type check (mypy)
+        run: mypy --config-file pyproject.toml .
+
+      - name: Run unit & security tests
+        env:
+          PYTHONPATH: ..
+          APP_ENV: test
+        run: pytest -v --cov=. --cov-report=term-missing
+
+      - name: Dependency vulnerability audit (pip-audit)
+        run: pip-audit -r requirements.txt
+
+  frontend-ci:
+    name: Frontend Lint, Typecheck, Build, Tests & Audit
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Run component tests
+        run: npm test
+
+      - name: Build production bundle
+        env:
+          VITE_APP_ENV: staging
+          VITE_API_BASE_URL: https://staging-api.example.invalid
+          VITE_SUPABASE_URL: https://staging-project.supabase.co
+          VITE_SUPABASE_ANON_KEY: public-anon-placeholder
+        run: npm run build
+
+      - name: Verify no backend secrets or source maps in bundle
+        run: |
+          if find dist -name '*.map' | grep -q .; then
+            echo "ERROR: Source maps found in production dist/"
+            exit 1
+          fi
+          if grep -REn "SUPABASE_SERVICE_ROLE_KEY|GEMINI_API_KEY|AIza[0-9A-Za-z_-]{35}" dist/; then
+            echo "ERROR: Sensitive key pattern found in dist/"
+            exit 1
+          fi
+
+      - name: NPM dependency audit
+        run: npm audit --audit-level=high
+
+  secret-scan:
+    name: Repository Secret Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  deploy-staging:
+    name: Deploy to STAGING (asia-south1)
+    needs: [backend-ci, frontend-ci, secret-scan]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER_STAGING }}
+          service_account: ${{ secrets.GCP_SA_EMAIL_STAGING }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Build & push backend container
+        run: |
+          gcloud builds submit backend \
+            --tag "${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID_STAGING }}/chikitsa/backend:${{ github.sha }}"
+
+      - name: Deploy backend to Cloud Run (Staging)
+        run: |
+          gcloud run deploy chikitsa-api-staging \
+            --image "${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID_STAGING }}/chikitsa/backend:${{ github.sha }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --platform managed \
+            --allow-unauthenticated \
+            --min-instances=0 \
+            --max-instances=3 \
+            --cpu=1 \
+            --memory=1Gi \
+            --concurrency=40 \
+            --timeout=60 \
+            --set-env-vars="APP_ENV=staging,ENVIRONMENT_REGION=${{ vars.GCP_REGION }},ALLOWED_ORIGINS=${{ vars.STAGING_FRONTEND_ORIGIN }}" \
+            --set-secrets="SUPABASE_URL=SUPABASE_URL:latest,SUPABASE_ANON_KEY=SUPABASE_ANON_KEY:latest,SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SERVICE_ROLE_KEY:latest,SUPABASE_JWT_SECRET=SUPABASE_JWT_SECRET:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,SENTRY_DSN=SENTRY_DSN:latest"
+
+      - name: Smoke test Staging /health
+        run: |
+          STAGING_URL=$(gcloud run services describe chikitsa-api-staging --region "${{ vars.GCP_REGION }}" --format='value(status.url)')
+          curl -fsS "${STAGING_URL}/health"
+
+      - name: Build & deploy frontend to Firebase Hosting (Staging)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STAGING }}
+          projectId: ${{ vars.FIREBASE_PROJECT_STAGING }}
+          channelId: live
+          entryPoint: frontend
+
+  deploy-production:
+    name: Deploy to PRODUCTION (Manual Approval + Auto-Rollback)
+    needs: [deploy-staging]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud via Workload Identity
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER_PROD }}
+          service_account: ${{ secrets.GCP_SA_EMAIL_PROD }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Capture previous healthy revision
+        id: prev
+        run: |
+          PREV_REV=$(gcloud run services describe chikitsa-api-prod --region "${{ vars.GCP_REGION }}" --format='value(status.latestReadyRevisionName)' || true)
+          echo "revision=${PREV_REV}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & push production container
+        run: |
+          gcloud builds submit backend \
+            --tag "${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID_PRODUCTION }}/chikitsa/backend:${{ github.sha }}"
+
+      - name: Deploy new revision with --no-traffic for smoke verification
+        run: |
+          gcloud run deploy chikitsa-api-prod \
+            --image "${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID_PRODUCTION }}/chikitsa/backend:${{ github.sha }}" \
+            --region "${{ vars.GCP_REGION }}" \
+            --platform managed \
+            --allow-unauthenticated \
+            --no-traffic \
+            --tag candidate \
+            --min-instances=0 \
+            --max-instances=5 \
+            --cpu=1 \
+            --memory=1Gi \
+            --concurrency=40 \
+            --timeout=60 \
+            --set-env-vars="APP_ENV=production,ENVIRONMENT_REGION=${{ vars.GCP_REGION }},GEMINI_PAID_TIER_CONFIRMED=true,ALLOWED_ORIGINS=${{ vars.PROD_FRONTEND_ORIGIN }}" \
+            --set-secrets="SUPABASE_URL=SUPABASE_URL:latest,SUPABASE_ANON_KEY=SUPABASE_ANON_KEY:latest,SUPABASE_SERVICE_ROLE_KEY=SUPABASE_SERVICE_ROLE_KEY:latest,SUPABASE_JWT_SECRET=SUPABASE_JWT_SECRET:latest,GEMINI_API_KEY=GEMINI_API_KEY:latest,SENTRY_DSN=SENTRY_DSN:latest"
+
+      - name: Run smoke test and rollback automatically on failure
+        run: |
+          CANDIDATE_URL=$(gcloud run services describe chikitsa-api-prod --region "${{ vars.GCP_REGION }}" --format='value(status.traffic[?tag==`candidate`].url)')
+          if ! curl -fsS --max-time 10 "${CANDIDATE_URL}/health"; then
+            echo "Smoke test failed! Rolling back traffic to ${{ steps.prev.outputs.revision }}"
+            if [ -n "${{ steps.prev.outputs.revision }}" ]; then
+              gcloud run services update-traffic chikitsa-api-prod \
+                --region "${{ vars.GCP_REGION }}" \
+                --to-revisions "${{ steps.prev.outputs.revision }}=100"
+            fi
+            exit 1
+          fi
+          gcloud run services update-traffic chikitsa-api-prod \
+            --region "${{ vars.GCP_REGION }}" \
+            --to-latest
+
+      - name: Deploy frontend to Firebase Hosting (Production)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_PROD }}
+          projectId: ${{ vars.FIREBASE_PROJECT_PRODUCTION }}
+          channelId: live
+          entryPoint: frontend

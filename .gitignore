@@ -1,6 +1,8 @@
-﻿.env
+.env
 .env.*
 !.env.example
+!.env.staging.example
+!.env.production.example
 node_modules/
 dist/
 .venv/
@@ -8,3 +10,11 @@ venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+.coverage
+coverage/
+*.pem
+*.key
+secrets/
+test-results/
+playwright-report/
+*.tsbuildinfo

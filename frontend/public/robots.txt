@@ -1,0 +1,7 @@
+User-agent: *
+Disallow: /api/
+Disallow: /share/
+Disallow: /privacy-controls
+Allow: /
+Allow: /privacy
+Allow: /terms
