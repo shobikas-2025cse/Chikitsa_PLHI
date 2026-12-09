@@ -19,12 +19,14 @@ def _fetch_all_pages(query_factory: Callable[[], Any]) -> list[dict[str, Any]]:
         page = response.data or []
         rows.extend(page)
         total = response.count
+        if total is None:
+            raise RuntimeError("PostgREST exact count is required to prevent truncated trend results")
         if not page:
-            if total is not None and offset < total:
+            if offset < total:
                 raise RuntimeError("PostgREST returned an empty page before its exact count")
             return rows
         offset += len(page)
-        if total is not None and offset >= total:
+        if offset >= total:
             return rows
 
 
@@ -80,7 +82,7 @@ class HealthTrendsService:
                 def document_query(profile_batch=profile_batch):
                     query = (
                         supabase.table("medical_documents")
-                        .select("id, profile_id, file_name, report_date", count="exact")
+                        .select("id, profile_id, file_name, document_type, report_date", count="exact")
                         .in_("profile_id", profile_batch)
                     )
                     if start_date:
@@ -141,6 +143,7 @@ class HealthTrendsService:
                     "status": record.get("status"),
                     "report_date": document.get("report_date"),
                     "source_document_name": document.get("file_name"),
+                    "document_type": document.get("document_type"),
                 })
         except HTTPException:
             raise

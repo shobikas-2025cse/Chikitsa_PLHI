@@ -1,6 +1,32 @@
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import HTTPException
+
+PAGE_SIZE = 500
+ID_BATCH_SIZE = 100
+
+
+def _chunks(items: list[str], size: int):
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def _fetch_all_pages(query_factory: Callable[[], Any]) -> list[dict[str, Any]]:
+    """Fetch every matching row in bounded pages, failing closed without an exact count."""
+    rows: list[dict[str, Any]] = []
+    offset = 0
+    while True:
+        response = query_factory().range(offset, offset + PAGE_SIZE - 1).execute()
+        page = response.data or []
+        total = response.count
+        if total is None:
+            raise RuntimeError("PostgREST exact count is required to prevent truncated results")
+        if not page and offset < total:
+            raise RuntimeError("PostgREST returned an empty page before its exact count")
+        rows.extend(page)
+        offset += len(page)
+        if offset >= total:
+            return rows
 
 
 class HealthTimelineService:
@@ -11,49 +37,58 @@ class HealthTimelineService:
         supabase: Any, user_id: str, *, limit: int = 50, offset: int = 0
     ) -> tuple[list[dict[str, Any]], int]:
         try:
-            profiles_response = (
-                supabase.table("health_profiles")
-                .select("id")
+            profiles = _fetch_all_pages(
+                lambda: supabase.table("health_profiles")
+                .select("id", count="exact")
                 .eq("user_id", user_id)
-                .execute()
             )
-            profile_ids = [row["id"] for row in (profiles_response.data or [])]
+            profile_ids = list(dict.fromkeys(row["id"] for row in profiles if row.get("id")))
             if not profile_ids:
                 return [], 0
 
-            documents_response = (
-                supabase.table("medical_documents")
-                .select("id, profile_id, document_type, file_name, storage_path, report_date, extraction_status")
-                .in_("profile_id", profile_ids)
-                .execute()
-            )
-            documents = documents_response.data or []
-            document_ids = [row["id"] for row in documents]
+            documents: list[dict[str, Any]] = []
+            for profile_batch in _chunks(profile_ids, ID_BATCH_SIZE):
+                documents.extend(
+                    _fetch_all_pages(
+                        lambda profile_batch=profile_batch: (
+                            supabase.table("medical_documents")
+                            .select(
+                                "id, profile_id, document_type, file_name, storage_path, report_date, extraction_status",
+                                count="exact",
+                            )
+                            .in_("profile_id", profile_batch)
+                        )
+                    )
+                )
+            document_by_id = {
+                row["id"]: row for row in documents if row.get("id") is not None
+            }
+            document_ids = list(document_by_id)
             if not document_ids:
                 return [], 0
 
-            records_response = (
-                supabase.table("health_records")
-                .select(
-                    "id, document_id, test_name, value, unit, reference_min, reference_max, status, verified, created_at",
-                    count="exact",
+            records: list[dict[str, Any]] = []
+            for document_batch in _chunks(document_ids, ID_BATCH_SIZE):
+                records.extend(
+                    _fetch_all_pages(
+                        lambda document_batch=document_batch: (
+                            supabase.table("health_records")
+                            .select(
+                                "id, document_id, test_name, value, unit, reference_min, reference_max, status, verified, created_at",
+                                count="exact",
+                            )
+                            .in_("document_id", document_batch)
+                            .eq("verified", True)
+                        )
+                    )
                 )
-                .in_("document_id", document_ids)
-                .eq("verified", True)
-                .order("created_at", desc=True)
-                .range(offset, offset + limit - 1)
-                .execute()
-            )
-            records = records_response.data or []
-            total = records_response.count if records_response.count is not None else len(records)
         except Exception as exc:
             raise HTTPException(status_code=502, detail="Unable to retrieve health records") from exc
 
-        document_by_id = {document["id"]: document for document in documents}
         result = []
         for record in records:
             document = document_by_id.get(record.get("document_id"))
-            if document is None:
+            if document is None or record.get("verified") is not True:
                 continue
             result.append({
                 "id": record.get("id"),
@@ -73,4 +108,15 @@ class HealthTimelineService:
                     "extraction_status": document.get("extraction_status"),
                 },
             })
-        return result, total
+
+        # Report date is the clinical chronology. Missing dates sort after dated records.
+        result.sort(
+            key=lambda item: (
+                item["report_date"] is not None,
+                item["report_date"] or "",
+                item["id"] or "",
+            ),
+            reverse=True,
+        )
+        total = len(result)
+        return result[offset : offset + limit], total

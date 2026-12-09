@@ -1,122 +1,184 @@
-import type { VerificationStatus } from '../../../components';
+export interface ReferenceRange {
+  min: number | string | null;
+  max: number | string | null;
+}
 
-export type RecordType =
-  | 'lab_report'
-  | 'vital_check'
-  | 'clinical_note'
-  | 'imaging_summary'
-  | 'medication_review';
+export interface PaginationMetadata {
+  limit: number;
+  offset: number;
+  total: number;
+  has_more: boolean;
+}
 
-export interface HealthMeasurement {
+export interface DashboardSourceDocument {
   id: string;
-  metricKey: string;
-  label: string;
-  value: number;
-  unit: string;
-  referenceRange?: string;
+  file_name: string | null;
+  document_type: string | null;
 }
 
-export interface HealthRecord {
+export interface DashboardRecentRecord {
   id: string;
-  recordDate: string; // ISO YYYY-MM-DD
-  recordType: RecordType;
-  title: string;
-  sourceDocumentName: string;
-  providerOrLab?: string;
-  verificationStatus: VerificationStatus;
-  verifiedAt?: string;
-  summary: string;
-  measurements: HealthMeasurement[];
-  notes?: string;
-  isDemoData: boolean;
-}
-
-export interface HealthActivityItem {
-  id: string;
-  timestamp: string;
-  action: string;
-  recordId: string;
-  sourceDocumentName: string;
-  verificationStatus: VerificationStatus;
-  isDemoData: boolean;
-}
-
-export interface HealthDashboardOverview {
-  totalConfirmedRecords: number;
-  pendingVerificationCount: number;
-  latestConfirmedDate: string | null;
-  trackedMetricsCount: number;
-  confirmedRecords: HealthRecord[];
-  recentActivity: HealthActivityItem[];
-  isDemoData: boolean;
-}
-
-export type ChangeDirection =
-  | 'increased'
-  | 'decreased'
-  | 'unchanged'
-  | 'missing_data'
-  | 'not_comparable';
-
-export interface ReportComparisonRow {
-  metricKey: string;
-  label: string;
-  previousValue: number | null;
-  previousUnit: string | null;
-  latestValue: number | null;
-  latestUnit: string | null;
+  test_name: string | null;
+  value: number | string | null;
   unit: string | null;
-  comparable: boolean;
-  incompatibilityReason?: string;
-  changeDirection: ChangeDirection;
-  delta: number | null;
+  reference_range: ReferenceRange;
+  status: string | null;
+  verified: boolean;
+  created_at: string | null;
+  report_date: string | null;
+  source_document: DashboardSourceDocument;
 }
 
-export interface ReportComparisonResult {
-  previousReport: HealthRecord | null;
-  latestReport: HealthRecord | null;
-  rows: ReportComparisonRow[];
-  isDemoData: boolean;
+export interface DashboardSummaryResponse {
+  total_verified_records: number;
+  total_medical_documents: number;
+  latest_report_date: string | null;
+  recent_verified_records: DashboardRecentRecord[];
+  counts_by_status: Record<string, number>;
 }
 
-export interface TrendMetricOption {
-  metricKey: string;
-  label: string;
-  unit: string;
-}
-
-export interface TrendDataPoint {
-  date: string;
-  formattedDate: string;
-  value: number;
-  unit: string;
-  sourceDocumentName: string;
-  recordId: string;
-}
-
-export interface TimelineFiltersState {
-  search: string;
-  recordType: RecordType | 'all';
-  startDate: string;
-  endDate: string;
-  onlyVerified: boolean;
-}
-
-export interface CopilotSourceReference {
-  recordId: string;
-  sourceDocumentName: string;
-  recordDate: string;
-  recordType: RecordType;
-  excerpt: string;
-}
-
-export interface CopilotMessage {
+export interface VerifiedHealthRecord {
   id: string;
-  role: 'user' | 'assistant';
+  document_id?: string;
+  test_name: string | null;
+  value: number | string | null;
+  unit: string | null;
+  reference_range: ReferenceRange;
+  status: string | null;
+  verified: true;
+  created_at: string | null;
+  report_date: string | null;
+  source_document: {
+    id: string;
+    document_type: string | null;
+    file_name: string | null;
+    storage_path: string | null;
+    extraction_status: string | null;
+  };
+}
+
+export interface RecordsPageResponse {
+  records: VerifiedHealthRecord[];
+  count: number;
+  pagination: PaginationMetadata;
+}
+
+export interface TimelineReport {
+  id: string;
+  documentName: string;
+  documentType: string | null;
+  reportDate: string | null;
+  results: VerifiedHealthRecord[];
+}
+
+export type ComparisonKind =
+  | 'matched'
+  | 'unit_mismatch'
+  | 'previous_only'
+  | 'latest_only'
+  | 'ambiguous';
+
+export interface ComparisonDocumentSummary {
+  id: string;
+  file_name: string | null;
+  document_type: string | null;
+  report_date: string | null;
+}
+
+export interface ComparisonValueSide {
+  value: number | string | null;
+  unit: string | null;
+  reference_min: number | string | null;
+  reference_max: number | string | null;
+  status: string | null;
+}
+
+export interface ComparisonRow {
+  test_name: string;
+  kind: ComparisonKind;
+  previous: ComparisonValueSide[];
+  latest: ComparisonValueSide[];
+  difference: number | null;
+  percentage_change: number | null;
+}
+
+export interface ReportComparisonResponse {
+  previous_document: ComparisonDocumentSummary;
+  latest_document: ComparisonDocumentSummary;
+  comparisons: ComparisonRow[];
+  count: number;
+}
+
+export interface TrendReading {
+  test_name: string | null;
+  value: number;
+  unit: string | null;
+  reference_min: number | string | null;
+  reference_max: number | string | null;
+  status: string | null;
+  report_date: string | null;
+  source_document_name: string | null;
+  document_type: string | null;
+}
+
+export interface TrendUnitSeries {
+  unit: string | null;
+  readings: TrendReading[];
+}
+
+export interface HealthTrendsResponse {
+  test_name: string;
+  readings: TrendReading[];
+  unit_series: TrendUnitSeries[];
+  count: number;
+  insufficient_history: boolean;
+  message: string | null;
+  pagination: PaginationMetadata;
+}
+
+export interface AssistantSourceReference {
+  record_id: string;
+  report_name: string | null;
+  report_date: string | null;
+  test_name: string | null;
+}
+
+export interface AssistantChatResponse {
+  answer: string;
+  sources: AssistantSourceReference[];
+  sufficient_information: boolean;
+  session_id: string;
+}
+
+export interface ChatSessionMetadata {
+  id: string;
+  user_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AssistantChatMessage {
+  id: string;
+  session_id: string;
+  role: string;
   content: string;
-  createdAt: string;
-  grounded: boolean;
-  unsupportedNotice?: string;
-  sources: CopilotSourceReference[];
-  isDemoResponse?: boolean;
+  sources: AssistantSourceReference[];
+  created_at: string;
+}
+
+export interface SessionListResponse {
+  sessions: ChatSessionMetadata[];
+  count: number;
+  pagination: PaginationMetadata;
+}
+
+export interface SessionHistoryResponse {
+  session: ChatSessionMetadata;
+  messages: AssistantChatMessage[];
+  count: number;
+  pagination: PaginationMetadata;
+}
+
+export interface SessionCreateResponse {
+  session: ChatSessionMetadata;
 }

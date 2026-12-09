@@ -4,7 +4,6 @@ export type VerificationStatus = 'verified' | 'pending_verification' | 'unverifi
 
 interface StatusBadgeProps {
   status: VerificationStatus;
-  isDemo?: boolean;
 }
 
 const statusConfig: Record<
@@ -16,8 +15,8 @@ const statusConfig: Record<
   }
 > = {
   verified: {
-    label: 'Confirmed by Verification',
-    classes: 'border-emerald-200 bg-emerald-50 text-emerald-800',
+    label: 'Verified',
+    classes: 'border-[#D4E4DC] bg-[#E5EEE7] text-[#283A35]',
     icon: CheckCircle2,
   },
   pending_verification: {
@@ -27,30 +26,21 @@ const statusConfig: Record<
   },
   unverified: {
     label: 'Unverified',
-    classes: 'border-slate-200 bg-slate-100 text-slate-700',
+    classes: 'border-[#E5E9E5] bg-[#F7F8F4] text-[#78847E]',
     icon: ShieldAlert,
   },
 };
 
-/**
- * Displays the record verification status reported by the backend verification module.
- * Frontend labels are purely informational and never treated as proof of authorization.
- */
-export function StatusBadge({ status, isDemo = false }: StatusBadgeProps) {
+export function StatusBadge({ status }: StatusBadgeProps) {
   const config = statusConfig[status];
   const Icon = config.icon;
 
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${config.classes}`}
-      title={
-        isDemo
-          ? `${config.label} (Simulated in Demo Mode — backend authorization required in production)`
-          : config.label
-      }
     >
-      <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span>{isDemo ? `${config.label} (Demo)` : config.label}</span>
+      <Icon className="h-3.5 w-3.5 shrink-0 text-[#3F806F]" aria-hidden="true" />
+      <span>{config.label}</span>
     </span>
   );
 }

@@ -250,6 +250,7 @@ class AssistantEndpointTests(unittest.TestCase):
         self.assertNotIn("OTHER_USER_SECRET", prompt)
         self.assertNotIn("unverified-marker", prompt)
         self.assertNotIn("other-user-marker", prompt)
+        self.assertNotIn("Prior conversation context", prompt)
         self.assertEqual(self.fake_gemini.calls[0]["model"], "gemini-3.8-flash")
 
     def test_unauthenticated_requests_are_rejected(self):
@@ -317,6 +318,42 @@ class AssistantEndpointTests(unittest.TestCase):
         self.assertEqual(response.json()["session_id"], session["id"])
         self.assertEqual([row["role"] for row in self.client.tables["chat_messages"]], ["user", "assistant"])
         self.assertEqual(len(self.client.tables["chat_sessions"]), 1)
+
+    def test_chat_continuation_passes_owned_prior_messages_as_context(self):
+        session = self.create_session()
+        self.client.tables["chat_messages"] = [
+            {"id": str(uuid4()), "session_id": session["id"], "role": "user", "content": "What was my glucose?", "sources": [], "created_at": "2026-01-01T00:00:00+00:00"},
+            {"id": str(uuid4()), "session_id": session["id"], "role": "assistant", "content": "Your verified glucose was 90 mg/dL.", "sources": [], "created_at": "2026-01-01T00:00:01+00:00"},
+        ]
+        response = self.http.post("/api/v1/assistant/chat", json={
+            "question": "Can you explain that result?", "session_id": session["id"],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        prompt = self.fake_gemini.calls[0]["contents"]
+        self.assertIn("What was my glucose?", prompt)
+        self.assertIn("Your verified glucose was 90 mg/dL.", prompt)
+        self.assertIn("Prior conversation context (not medical evidence)", prompt)
+        self.assertEqual(len(self.client.tables["chat_messages"]), 4)
+
+    def test_empty_session_history_allows_new_question_without_context(self):
+        session = self.create_session()
+        response = self.http.post("/api/v1/assistant/chat", json={
+            "question": "What is my glucose?", "session_id": session["id"],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("Prior conversation context", self.fake_gemini.calls[0]["contents"])
+
+    def test_gemini_failure_on_continuation_does_not_append_messages(self):
+        session = self.create_session()
+        self.client.tables["chat_messages"] = [
+            {"id": str(uuid4()), "session_id": session["id"], "role": "user", "content": "Earlier question", "sources": [], "created_at": "2026-01-01T00:00:00+00:00"},
+        ]
+        self.fake_gemini.error = RuntimeError("provider failure")
+        response = self.http.post("/api/v1/assistant/chat", json={
+            "question": "Follow up", "session_id": session["id"],
+        })
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(len(self.client.tables["chat_messages"]), 1)
 
     def test_recognizable_credentials_are_redacted_from_persisted_question(self):
         question = (

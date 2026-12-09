@@ -13,9 +13,9 @@ export function CopilotPromptSuggestions({
 }: CopilotPromptSuggestionsProps) {
   return (
     <div className="space-y-2">
-      <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
-        <Sparkles className="h-3.5 w-3.5 text-teal-600" aria-hidden="true" />
-        <span>Suggested questions grounded in your records</span>
+      <div className="flex items-center gap-1.5 text-xs font-medium text-[#78847E]">
+        <Sparkles className="h-3.5 w-3.5 text-[#3F806F]" aria-hidden="true" />
+        <span>Suggested questions</span>
       </div>
       <div className="flex flex-wrap gap-2">
         {questions.map((question) => (
@@ -24,7 +24,7 @@ export function CopilotPromptSuggestions({
             type="button"
             disabled={disabled}
             onClick={() => onSelectQuestion(question)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-left text-xs font-medium text-slate-700 transition-colors hover:border-teal-300 hover:bg-teal-50/50 hover:text-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-lg border border-[#E5E9E5] bg-[#F7F8F4] px-3 py-1.5 text-left text-xs font-medium text-[#283A35] transition-colors hover:border-[#D4E4DC] hover:bg-[#E5EEE7] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {question}
           </button>

@@ -1,203 +1,293 @@
-import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
-import { BotMessageSquare, CalendarClock } from 'lucide-react';
 import {
-  DemoDataBanner,
+  Activity,
+  BotMessageSquare,
+  CalendarClock,
+  CalendarDays,
+  CheckCircle2,
+  FileText,
+  GitCompareArrows,
+  LineChart,
+} from 'lucide-react';
+import {
+  AuthRequiredState,
+  Card,
   EmptyState,
   ErrorState,
   LoadingState,
   PageHeader,
+  StatusBadge,
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
-import { HealthTrendChart } from '../components/HealthTrendChart';
-import { LatestReportsList } from '../components/LatestReportsList';
 import { MetricCard } from '../components/MetricCard';
-import { RecentActivityFeed } from '../components/RecentActivityFeed';
-import { ReportComparisonCard } from '../components/ReportComparisonCard';
-import { formatRecordDate } from '../components/recordDisplayUtils';
+import {
+  formatReferenceRange,
+  formatReportDate,
+} from '../components/recordDisplayUtils';
 import { useHealthDashboard } from '../hooks/useHealthDashboard';
-import type { HealthMeasurement } from '../types/health.types';
-
-interface HighlightMetric {
-  measurement: HealthMeasurement;
-  recordDate: string;
-  sourceDocumentName: string;
-  isDemoData: boolean;
-}
+import {
+  extractApiErrorMessage,
+  isUnauthenticatedError,
+} from '../services/healthIntelligenceService';
 
 export function HealthDashboardPage() {
   useDocumentTitle('Health Dashboard');
-  const { overviewQuery, comparisonQuery } = useHealthDashboard();
-
-  const keyMetrics = useMemo<HighlightMetric[]>(() => {
-    const records = overviewQuery.data?.confirmedRecords ?? [];
-    const latestByMetricKey = new Map<string, HighlightMetric>();
-
-    // Confirmed records are sorted newest-first, so first occurrence per key is latest
-    for (const record of records) {
-      if (record.verificationStatus !== 'verified') continue;
-      for (const measurement of record.measurements) {
-        if (!latestByMetricKey.has(measurement.metricKey)) {
-          latestByMetricKey.set(measurement.metricKey, {
-            measurement,
-            recordDate: record.recordDate,
-            sourceDocumentName: record.sourceDocumentName,
-            isDemoData: record.isDemoData,
-          });
-        }
-      }
-    }
-
-    return Array.from(latestByMetricKey.values()).slice(0, 4);
-  }, [overviewQuery.data]);
-
-  const overview = overviewQuery.data;
+  const summaryQuery = useHealthDashboard(10);
+  const summary = summaryQuery.data;
+  const statusEntries = summary
+    ? Object.entries(summary.counts_by_status)
+    : [];
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Health Dashboard"
-        subtitle="Confirmed longitudinal health records, key measurements, and trend visualizations."
+        subtitle="Overview of your verified health records, source documents, and status breakdown."
         actions={
           <>
             <Link
               to="/health/timeline"
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-2 rounded-lg border border-[#E5E9E5] bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#283A35] hover:bg-[#E5EEE7]"
             >
-              <CalendarClock className="h-4 w-4 text-teal-600" aria-hidden="true" />
+              <CalendarClock className="h-4 w-4 text-[#3F806F]" aria-hidden="true" />
               Health Timeline
             </Link>
             <Link
+              to="/health/trends"
+              className="inline-flex items-center gap-2 rounded-lg border border-[#E5E9E5] bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#283A35] hover:bg-[#E5EEE7]"
+            >
+              <LineChart className="h-4 w-4 text-[#3F806F]" aria-hidden="true" />
+              Health Trends
+            </Link>
+            <Link
               to="/health/copilot"
-              className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-teal-700"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#3F806F] px-3.5 py-2 text-sm font-medium text-white hover:bg-[#356c5e]"
             >
               <BotMessageSquare className="h-4 w-4" aria-hidden="true" />
-              Ask Personal Copilot
+              Personal Copilot
             </Link>
           </>
         }
       />
 
-      {overview?.isDemoData ?? true ? <DemoDataBanner /> : null}
-
-      {overviewQuery.isLoading ? (
-        <LoadingState label="Loading confirmed health dashboard..." />
-      ) : overviewQuery.isError ? (
-        <ErrorState
-          message={
-            overviewQuery.error instanceof Error
-              ? overviewQuery.error.message
-              : 'Failed to load health overview.'
-          }
-          onRetry={() => overviewQuery.refetch()}
-        />
-      ) : !overview || overview.confirmedRecords.length === 0 ? (
+      {summaryQuery.isLoading ? (
+        <LoadingState label="Loading health dashboard summary..." />
+      ) : summaryQuery.isError ? (
+        isUnauthenticatedError(summaryQuery.error) ? (
+          <AuthRequiredState
+            featureName="your health dashboard"
+            onRetry={() => summaryQuery.refetch()}
+          />
+        ) : (
+          <ErrorState
+            message={extractApiErrorMessage(
+              summaryQuery.error,
+              'Failed to load dashboard summary.'
+            )}
+            onRetry={() => summaryQuery.refetch()}
+          />
+        )
+      ) : !summary ? (
         <EmptyState
-          title="No confirmed health records yet"
-          description="Once uploaded medical documents pass verification, your confirmed health overview, charts, and comparisons will appear here."
-          action={
-            <Link
-              to="/health/timeline"
-              className="inline-flex items-center gap-2 rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700"
-            >
-              Inspect Health Timeline
-            </Link>
-          }
+          title="Dashboard summary unavailable"
+          description="No summary data was returned for your account."
         />
       ) : (
         <>
-          {/* Health Records Overview Cards */}
-          <section aria-label="Health records overview">
+          {/* Summary KPI Cards */}
+          <section aria-label="Dashboard summary metrics">
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <MetricCard
-                label="Confirmed Records"
-                value={overview.totalConfirmedRecords}
-                sublabel="Verified by upstream module"
-                isDemoData={overview.isDemoData}
+                label="Verified Records"
+                value={summary.total_verified_records}
+                sublabel="Confirmed records in your history"
+                icon={<CheckCircle2 className="h-4 w-4" aria-hidden="true" />}
               />
               <MetricCard
-                label="Pending Verification"
-                value={overview.pendingVerificationCount}
-                sublabel="Excluded from confirmed charts"
-                isDemoData={overview.isDemoData}
+                label="Medical Documents"
+                value={summary.total_medical_documents}
+                sublabel="Documents linked to your profile"
+                icon={<FileText className="h-4 w-4" aria-hidden="true" />}
               />
               <MetricCard
-                label="Latest Confirmed Date"
+                label="Latest Report Date"
                 value={
-                  overview.latestConfirmedDate
-                    ? formatRecordDate(overview.latestConfirmedDate)
-                    : '—'
+                  summary.latest_report_date
+                    ? formatReportDate(summary.latest_report_date)
+                    : 'None yet'
                 }
-                sublabel="Most recent verified entry"
-                isDemoData={overview.isDemoData}
+                sublabel="Most recent verified report date"
+                icon={<CalendarDays className="h-4 w-4" aria-hidden="true" />}
               />
               <MetricCard
-                label="Tracked Metrics"
-                value={overview.trackedMetricsCount}
-                sublabel="Distinct recorded measurements"
-                isDemoData={overview.isDemoData}
+                label="Recorded Statuses"
+                value={statusEntries.length}
+                sublabel="Distinct status categories"
+                icon={<Activity className="h-4 w-4" aria-hidden="true" />}
               />
             </div>
           </section>
 
-          {/* Important Recorded Health Metrics */}
-          {keyMetrics.length > 0 ? (
-            <section aria-label="Important recorded health metrics" className="space-y-3">
+          {/* Status Summary & Quick Actions */}
+          <div className="grid gap-6 lg:grid-cols-3">
+            <Card className="lg:col-span-2">
+              <div className="mb-4 flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-semibold text-[#283A35]">
+                    Status Summary
+                  </h2>
+                  <p className="text-xs text-[#78847E]">
+                    Breakdown of verified records by recorded status.
+                  </p>
+                </div>
+              </div>
+
+              {statusEntries.length === 0 ? (
+                <EmptyState
+                  title="No status breakdown available"
+                  description="Status counts will appear here once verified health records with recorded statuses are available."
+                />
+              ) : (
+                <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">
+                  {statusEntries.map(([statusLabel, count]) => (
+                    <div
+                      key={statusLabel}
+                      className="flex items-center justify-between rounded-lg border border-[#E5E9E5] bg-[#F7F8F4] px-4 py-3"
+                    >
+                      <span className="text-sm font-medium capitalize text-[#283A35]">
+                        {statusLabel}
+                      </span>
+                      <span className="rounded-full bg-[#E5EEE7] px-2.5 py-0.5 text-xs font-semibold text-[#3F806F]">
+                        {count}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+
+            <Card className="flex flex-col justify-between space-y-4">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  Latest Recorded Health Metrics
+                <h2 className="text-base font-semibold text-[#283A35]">
+                  Explore Your Records
                 </h2>
-                <p className="text-xs text-slate-500">
-                  Most recent confirmed values with source document attribution.
+                <p className="mt-1 text-xs text-[#78847E]">
+                  Jump directly to chronological reports, comparisons, trends, or
+                  source-backed Q&A.
                 </p>
               </div>
-              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                {keyMetrics.map((item) => (
-                  <MetricCard
-                    key={item.measurement.id}
-                    label={item.measurement.label}
-                    value={item.measurement.value}
-                    unit={item.measurement.unit}
-                    recordedDate={item.recordDate}
-                    sourceDocumentName={item.sourceDocumentName}
-                    isDemoData={item.isDemoData}
-                  />
-                ))}
+              <div className="space-y-2">
+                <Link
+                  to="/health/timeline"
+                  className="flex items-center justify-between rounded-lg border border-[#E5E9E5] bg-[#F7F8F4] px-3.5 py-2.5 text-sm font-medium text-[#283A35] hover:border-[#D4E4DC] hover:bg-[#E5EEE7]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <CalendarClock className="h-4 w-4 text-[#3F806F]" aria-hidden="true" />
+                    Browse Health Timeline
+                  </span>
+                </Link>
+                <Link
+                  to="/health/comparison"
+                  className="flex items-center justify-between rounded-lg border border-[#E5E9E5] bg-[#F7F8F4] px-3.5 py-2.5 text-sm font-medium text-[#283A35] hover:border-[#D4E4DC] hover:bg-[#E5EEE7]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <GitCompareArrows className="h-4 w-4 text-[#3F806F]" aria-hidden="true" />
+                    Compare Two Reports
+                  </span>
+                </Link>
+                <Link
+                  to="/health/trends"
+                  className="flex items-center justify-between rounded-lg border border-[#E5E9E5] bg-[#F7F8F4] px-3.5 py-2.5 text-sm font-medium text-[#283A35] hover:border-[#D4E4DC] hover:bg-[#E5EEE7]"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <LineChart className="h-4 w-4 text-[#3F806F]" aria-hidden="true" />
+                    View Numeric Trends
+                  </span>
+                </Link>
               </div>
-            </section>
-          ) : null}
-
-          {/* Trend Visualization & Report Comparison */}
-          <HealthTrendChart
-            confirmedRecords={overview.confirmedRecords}
-            initialMetricKey="fasting_glucose"
-          />
-
-          {comparisonQuery.isLoading ? (
-            <LoadingState label="Preparing report comparison..." />
-          ) : comparisonQuery.isError ? (
-            <ErrorState
-              title="Unable to compare reports"
-              message={
-                comparisonQuery.error instanceof Error
-                  ? comparisonQuery.error.message
-                  : 'Report comparison could not be loaded.'
-              }
-              onRetry={() => comparisonQuery.refetch()}
-            />
-          ) : (
-            <ReportComparisonCard comparison={comparisonQuery.data} />
-          )}
-
-          {/* Latest Confirmed Reports & Recent Activity */}
-          <div className="grid gap-6 lg:grid-cols-3">
-            <div className="lg:col-span-2">
-              <LatestReportsList records={overview.confirmedRecords} />
-            </div>
-            <div>
-              <RecentActivityFeed items={overview.recentActivity} />
-            </div>
+            </Card>
           </div>
+
+          {/* Recent Verified Records */}
+          <Card>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-[#283A35]">
+                  Recent Verified Records
+                </h2>
+                <p className="text-xs text-[#78847E]">
+                  Most recent verified measurements ordered by report date.
+                </p>
+              </div>
+              <Link
+                to="/health/timeline"
+                className="text-xs font-semibold text-[#3F806F] hover:underline"
+              >
+                View all reports
+              </Link>
+            </div>
+
+            {summary.recent_verified_records.length === 0 ? (
+              <EmptyState
+                title="No verified records yet"
+                description="Verified health measurements will appear here once documents have been confirmed for your profile."
+              />
+            ) : (
+              <div className="overflow-x-auto rounded-lg border border-[#E5E9E5]">
+                <table className="min-w-full divide-y divide-[#E5E9E5] text-sm">
+                  <thead className="bg-[#F7F8F4] text-left text-xs font-semibold tracking-wide text-[#78847E] uppercase">
+                    <tr>
+                      <th className="px-4 py-3">Test Name</th>
+                      <th className="px-4 py-3">Value</th>
+                      <th className="px-4 py-3">Reference Range</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3">Report Date</th>
+                      <th className="px-4 py-3">Source Document</th>
+                      <th className="px-4 py-3">Verification</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E5E9E5] bg-[#FFFFFF]">
+                    {summary.recent_verified_records.map((record) => (
+                      <tr key={record.id} className="hover:bg-[#F7F8F4]/70">
+                        <td className="px-4 py-3 font-medium text-[#283A35]">
+                          {record.test_name || 'Unnamed test'}
+                        </td>
+                        <td className="px-4 py-3 text-[#283A35]">
+                          {record.value != null
+                            ? `${record.value}${record.unit ? ` ${record.unit}` : ''}`
+                            : 'Not provided'}
+                        </td>
+                        <td className="px-4 py-3 text-[#78847E]">
+                          {formatReferenceRange(record.reference_range)}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="rounded-full bg-[#E5EEE7] px-2.5 py-0.5 text-xs font-medium text-[#283A35]">
+                            {record.status || 'Unavailable'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-[#78847E]">
+                          {formatReportDate(record.report_date)}
+                        </td>
+                        <td className="px-4 py-3 text-[#78847E]">
+                          <div className="max-w-[200px] truncate" title={record.source_document.file_name ?? undefined}>
+                            {record.source_document.file_name || 'Unnamed document'}
+                          </div>
+                          {record.source_document.document_type ? (
+                            <div className="text-xs text-[#78847E]/80">
+                              {record.source_document.document_type}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-4 py-3">
+                          <StatusBadge status="verified" />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
         </>
       )}
     </div>

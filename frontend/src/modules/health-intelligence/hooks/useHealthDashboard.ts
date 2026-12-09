@@ -1,22 +1,9 @@
 import { useQuery } from '@tanstack/react-query';
-import {
-  fetchConfirmedHealthRecords,
-  fetchReportComparison,
-} from '../services/healthIntelligenceService';
+import { fetchDashboardSummary } from '../services/healthIntelligenceService';
 
-export function useHealthDashboard() {
-  const overviewQuery = useQuery({
-    queryKey: ['health-intelligence', 'dashboard-overview'],
-    queryFn: fetchConfirmedHealthRecords,
+export function useHealthDashboard(recentLimit = 10) {
+  return useQuery({
+    queryKey: ['health-intelligence', 'dashboard-summary', recentLimit],
+    queryFn: () => fetchDashboardSummary(recentLimit),
   });
-
-  const comparisonQuery = useQuery({
-    queryKey: ['health-intelligence', 'default-report-comparison'],
-    queryFn: () => fetchReportComparison(),
-  });
-
-  return {
-    overviewQuery,
-    comparisonQuery,
-  };
 }

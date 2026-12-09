@@ -80,10 +80,6 @@ class SessionCreateResponse(BaseModel):
     session: ChatSessionMetadata
 
 
-def _require_owned_session(supabase: Any, user_id: str, session_id: UUID) -> dict[str, Any]:
-    return ChatHistoryService.get_owned_session(supabase, user_id, session_id)
-
-
 @router.post("/chat", response_model=ChatResponse)
 def chat(
     request: ChatRequest,
@@ -91,11 +87,19 @@ def chat(
     supabase: Annotated[Any, Depends(get_current_user_supabase_client)],
 ) -> dict[str, Any]:
     user_id = user["id"]
+    conversation_history: list[dict[str, str]] = []
     if request.session_id is not None:
-        _require_owned_session(supabase, user_id, request.session_id)
+        conversation_history = ChatHistoryService.get_recent_messages_for_context(
+            supabase, user_id, request.session_id
+        )
 
     # Generate first. Gemini failures therefore do not create a session or messages.
-    result = copilot_service.chat(supabase, user_id, request.question)
+    result = copilot_service.chat(
+        supabase,
+        user_id,
+        request.question,
+        conversation_history=conversation_history,
+    )
     created_session = request.session_id is None
     session_id = request.session_id
     if session_id is None:

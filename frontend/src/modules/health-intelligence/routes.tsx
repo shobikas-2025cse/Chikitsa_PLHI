@@ -1,7 +1,9 @@
 import type { RouteObject } from 'react-router-dom';
+import { HealthComparisonPage } from './pages/HealthComparisonPage';
 import { HealthCopilotPage } from './pages/HealthCopilotPage';
 import { HealthDashboardPage } from './pages/HealthDashboardPage';
 import { HealthTimelinePage } from './pages/HealthTimelinePage';
+import { HealthTrendsPage } from './pages/HealthTrendsPage';
 
 /**
  * Modular route definitions for Stages 7–8 (Longitudinal Health Memory & Personal Copilot).
@@ -15,6 +17,14 @@ export const healthIntelligenceRoutes: RouteObject[] = [
   {
     path: 'health/timeline',
     element: <HealthTimelinePage />,
+  },
+  {
+    path: 'health/comparison',
+    element: <HealthComparisonPage />,
+  },
+  {
+    path: 'health/trends',
+    element: <HealthTrendsPage />,
   },
   {
     path: 'health/copilot',

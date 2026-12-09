@@ -1,4 +1,3 @@
-import { useMemo, useState } from 'react';
 import {
   CartesianGrid,
   Legend,
@@ -9,175 +8,176 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { LineChart as LineChartIcon } from 'lucide-react';
-import { Card, EmptyState } from '../../../components';
-import type { HealthRecord } from '../types/health.types';
-import {
-  buildTrendSeries,
-  extractTrendMetricOptions,
-  formatRecordDate,
-} from './recordDisplayUtils';
+import { CalendarDays, FileText, Info } from 'lucide-react';
+import { Card } from '../../../components';
+import type { TrendUnitSeries } from '../types/health.types';
+import { formatReportDate, formatShortDate } from './recordDisplayUtils';
 
 interface HealthTrendChartProps {
-  confirmedRecords: HealthRecord[];
-  initialMetricKey?: string;
+  testName: string;
+  unitSeries: TrendUnitSeries;
 }
 
 export function HealthTrendChart({
-  confirmedRecords,
-  initialMetricKey,
+  testName,
+  unitSeries,
 }: HealthTrendChartProps) {
-  const metricOptions = useMemo(
-    () => extractTrendMetricOptions(confirmedRecords),
-    [confirmedRecords]
-  );
+  const unitLabel = unitSeries.unit?.trim() || 'Unit unspecified';
+  const chartData = unitSeries.readings.map((reading, index) => ({
+    index,
+    label: formatShortDate(reading.report_date),
+    value: reading.value,
+    unit: reading.unit || '',
+    report_date: reading.report_date,
+    source_document_name: reading.source_document_name,
+    document_type: reading.document_type,
+    status: reading.status,
+  }));
 
-  const [selectedMetricKey, setSelectedMetricKey] = useState<string>(
-    initialMetricKey ?? ''
-  );
-
-  const activeMetric = useMemo(() => {
-    if (metricOptions.length === 0) return null;
-    return (
-      metricOptions.find((m) => m.metricKey === selectedMetricKey) ??
-      metricOptions[0]
-    );
-  }, [metricOptions, selectedMetricKey]);
-
-  const dataPoints = useMemo(() => {
-    if (!activeMetric) return [];
-    return buildTrendSeries(
-      confirmedRecords,
-      activeMetric.metricKey,
-      activeMetric.unit
-    );
-  }, [confirmedRecords, activeMetric]);
+  const hasEnoughPointsForLine = chartData.length >= 2;
 
   return (
-    <Card>
-      <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <Card className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h2 className="text-base font-semibold text-slate-900">
-            Longitudinal Measurement Trends
-          </h2>
-          <p className="text-xs text-slate-500">
-            Plots confirmed historical measurements over time with matching units.
+          <h3 className="text-base font-semibold text-[#283A35]">
+            {testName}
+          </h3>
+          <p className="text-xs text-[#78847E]">
+            {unitSeries.readings.length}{' '}
+            {unitSeries.readings.length === 1 ? 'verified reading' : 'verified readings'}{' '}
+            grouped under this unit without conversion.
           </p>
         </div>
-
-        {metricOptions.length > 0 && activeMetric ? (
-          <div className="flex items-center gap-2">
-            <label
-              htmlFor="trend-metric-select"
-              className="text-xs font-medium text-slate-600"
-            >
-              Metric
-            </label>
-            <select
-              id="trend-metric-select"
-              value={activeMetric.metricKey}
-              onChange={(e) => setSelectedMetricKey(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-800 focus:border-teal-500 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-            >
-              {metricOptions.map((option) => (
-                <option key={option.metricKey} value={option.metricKey}>
-                  {option.label} ({option.unit})
-                </option>
-              ))}
-            </select>
-          </div>
-        ) : null}
+        <span className="rounded-full border border-[#D4E4DC] bg-[#E5EEE7] px-3 py-1 text-xs font-semibold text-[#283A35]">
+          Unit: {unitLabel}
+        </span>
       </div>
 
-      {!activeMetric || dataPoints.length < 2 ? (
-        <EmptyState
-          icon={<LineChartIcon className="h-5 w-5" aria-hidden="true" />}
-          title="Insufficient historical data for trend chart"
-          description={
-            activeMetric
-              ? `At least two confirmed measurements of ${activeMetric.label} (${activeMetric.unit}) on different dates are required to display a trend line. Currently recorded: ${dataPoints.length}.`
-              : 'No confirmed numerical health measurements are available yet.'
-          }
-        />
+      {hasEnoughPointsForLine ? (
+        <div className="h-72 w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart
+              data={chartData}
+              margin={{ top: 12, right: 20, left: 10, bottom: 20 }}
+            >
+              <CartesianGrid strokeDasharray="3 3" stroke="#E5E9E5" />
+              <XAxis
+                dataKey="label"
+                tick={{ fontSize: 12, fill: '#78847E' }}
+                stroke="#D4E4DC"
+                label={{
+                  value: 'Report Date',
+                  position: 'insideBottom',
+                  offset: -12,
+                  style: { fontSize: 12, fill: '#78847E' },
+                }}
+              />
+              <YAxis
+                tick={{ fontSize: 12, fill: '#78847E' }}
+                stroke="#D4E4DC"
+                domain={['auto', 'auto']}
+                label={{
+                  value: unitLabel,
+                  angle: -90,
+                  position: 'insideLeft',
+                  style: { fontSize: 12, fill: '#78847E' },
+                }}
+              />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: '0.5rem',
+                  borderColor: '#E5E9E5',
+                  fontSize: '0.75rem',
+                  color: '#283A35',
+                }}
+                formatter={(value: number) => [
+                  `${value}${unitSeries.unit ? ` ${unitSeries.unit}` : ''}`,
+                  testName,
+                ]}
+                labelFormatter={(_, payload) => {
+                  const point = payload?.[0]?.payload as
+                    | {
+                        report_date?: string | null;
+                        source_document_name?: string | null;
+                      }
+                    | undefined;
+                  if (!point) return '';
+                  return `${formatReportDate(point.report_date)} · ${point.source_document_name || 'Unnamed document'}`;
+                }}
+              />
+              <Legend
+                verticalAlign="top"
+                height={28}
+                formatter={() => `${testName} (${unitLabel})`}
+              />
+              <Line
+                type="monotone"
+                dataKey="value"
+                name={`${testName} (${unitLabel})`}
+                stroke="#3F806F"
+                strokeWidth={2.5}
+                dot={{
+                  r: 4,
+                  fill: '#3F806F',
+                  strokeWidth: 2,
+                  stroke: '#FFFFFF',
+                }}
+                activeDot={{ r: 6, fill: '#283A35' }}
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
       ) : (
-        <div className="space-y-3">
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart
-                data={dataPoints}
-                margin={{ top: 12, right: 20, left: 8, bottom: 18 }}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-                <XAxis
-                  dataKey="formattedDate"
-                  tick={{ fontSize: 12, fill: '#475569' }}
-                  stroke="#cbd5e1"
-                  label={{
-                    value: 'Record Date',
-                    position: 'insideBottom',
-                    offset: -10,
-                    style: { fontSize: 12, fill: '#64748b' },
-                  }}
-                />
-                <YAxis
-                  tick={{ fontSize: 12, fill: '#475569' }}
-                  stroke="#cbd5e1"
-                  domain={['auto', 'auto']}
-                  label={{
-                    value: activeMetric.unit,
-                    angle: -90,
-                    position: 'insideLeft',
-                    style: { fontSize: 12, fill: '#64748b' },
-                  }}
-                />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: '0.5rem',
-                    borderColor: '#cbd5e1',
-                    fontSize: '0.75rem',
-                  }}
-                  formatter={(value: number) => [
-                    `${value} ${activeMetric.unit}`,
-                    activeMetric.label,
-                  ]}
-                  labelFormatter={(_, payload) => {
-                    const item = payload?.[0]?.payload as
-                      | { date?: string; sourceDocumentName?: string }
-                      | undefined;
-                    if (!item?.date) return '';
-                    return `${formatRecordDate(item.date)} · ${item.sourceDocumentName ?? ''}`;
-                  }}
-                />
-                <Legend
-                  verticalAlign="top"
-                  height={28}
-                  formatter={() =>
-                    `${activeMetric.label} (${activeMetric.unit})`
-                  }
-                />
-                <Line
-                  type="monotone"
-                  dataKey="value"
-                  name={`${activeMetric.label} (${activeMetric.unit})`}
-                  stroke="#0d9488"
-                  strokeWidth={2.5}
-                  dot={{ r: 4, fill: '#0d9488', strokeWidth: 2, stroke: '#ffffff' }}
-                  activeDot={{ r: 6, fill: '#0284c7' }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-
-          <p className="text-xs text-slate-500">
-            Showing {dataPoints.length} confirmed data points in{' '}
-            <span className="font-medium text-slate-700">
-              {activeMetric.unit}
-            </span>
-            . Trend lines connect recorded measurements only and do not provide
-            clinical interpretation.
-          </p>
+        <div className="flex items-start gap-2.5 rounded-lg border border-[#D4E4DC] bg-[#F7F8F4] px-4 py-3 text-xs text-[#283A35]">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#3F806F]" aria-hidden="true" />
+          <span>
+            Only one reading was recorded in this unit series; at least two
+            readings in the same unit are required to plot a trend line.
+          </span>
         </div>
       )}
+
+      {/* Source Report & Date Table */}
+      <div className="overflow-x-auto rounded-lg border border-[#E5E9E5]">
+        <table className="min-w-full divide-y divide-[#E5E9E5] text-xs">
+          <thead className="bg-[#F7F8F4] text-left font-semibold text-[#78847E] uppercase">
+            <tr>
+              <th className="px-3.5 py-2.5">Report Date</th>
+              <th className="px-3.5 py-2.5">Value</th>
+              <th className="px-3.5 py-2.5">Status</th>
+              <th className="px-3.5 py-2.5">Source Report</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-[#E5E9E5] bg-[#FFFFFF]">
+            {unitSeries.readings.map((reading, idx) => (
+              <tr key={`${reading.report_date ?? 'undated'}-${idx}`}>
+                <td className="px-3.5 py-2.5 text-[#283A35]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <CalendarDays className="h-3.5 w-3.5 text-[#3F806F]" aria-hidden="true" />
+                    {formatReportDate(reading.report_date)}
+                  </span>
+                </td>
+                <td className="px-3.5 py-2.5 font-semibold text-[#283A35]">
+                  {reading.value}
+                  {reading.unit ? ` ${reading.unit}` : ''}
+                </td>
+                <td className="px-3.5 py-2.5 text-[#78847E]">
+                  {reading.status || 'Not provided'}
+                </td>
+                <td className="px-3.5 py-2.5 text-[#78847E]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <FileText className="h-3.5 w-3.5 text-[#3F806F]" aria-hidden="true" />
+                    {reading.source_document_name || 'Unnamed report'}
+                    {reading.document_type ? ` (${reading.document_type})` : ''}
+                  </span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </Card>
   );
 }

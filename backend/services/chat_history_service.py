@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 SESSION_FIELDS = "id, user_id, created_at, updated_at"
 MESSAGE_FIELDS = "id, session_id, role, content, sources, created_at"
+MAX_CONTEXT_MESSAGES = 20
 _LABELLED_SECRET = re.compile(
     # Require an explicit credential label and a value that has secret-like
     # structure. This avoids rewriting ordinary explanations such as
@@ -140,6 +141,33 @@ class ChatHistoryService:
                 "has_more": offset + len(messages) < total,
             },
         }
+
+    @staticmethod
+    def get_recent_messages_for_context(
+        supabase: Any, user_id: str, session_id: UUID | str
+    ) -> list[dict[str, str]]:
+        """Return a bounded, chronological context from a session owned by this user."""
+        ChatHistoryService.get_owned_session(supabase, user_id, session_id)
+        try:
+            response = (
+                supabase.table("chat_messages")
+                .select("role, content")
+                .eq("session_id", str(session_id))
+                .order("created_at", desc=True)
+                .order("id", desc=True)
+                .limit(MAX_CONTEXT_MESSAGES)
+                .execute()
+            )
+            messages = _rows(response.data)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail="Unable to retrieve chat context") from exc
+
+        context = []
+        for message in reversed(messages):
+            role, content = message.get("role"), message.get("content")
+            if role in {"user", "assistant"} and isinstance(content, str):
+                context.append({"role": role, "content": content[-2000:]})
+        return context
 
     @staticmethod
     def delete_session(

@@ -20,7 +20,7 @@ export function Card({
 }: CardProps) {
   return (
     <section
-      className={`rounded-xl border border-slate-200 bg-white shadow-xs ${paddingClasses[padding]} ${className}`}
+      className={`rounded-xl border border-[#E5E9E5] bg-[#FFFFFF] ${paddingClasses[padding]} ${className}`}
     >
       {children}
     </section>
