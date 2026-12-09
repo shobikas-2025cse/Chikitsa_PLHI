@@ -237,3 +237,86 @@ export async function sendCopilotQuestion(
 export function resetMockCopilotSession(): void {
   inMemoryMockChatHistory = [...INITIAL_DEMO_COPILOT_MESSAGES];
 }
+export interface VerifiedHealthRecord {
+  id: string;
+  document_id: string;
+  test_name: string | null;
+  value: number | string | null;
+  unit: string | null;
+  reference_range: { min: number | string | null; max: number | string | null };
+  status: string | null;
+  verified: true;
+  created_at: string | null;
+  report_date: string | null;
+  source_document: {
+    id: string;
+    document_type: string | null;
+    file_name: string | null;
+    storage_path: string | null;
+    extraction_status: string | null;
+  };
+}
+
+interface RecordsPageResponse {
+  records: VerifiedHealthRecord[];
+  count: number;
+  pagination: {
+    limit: number;
+    offset: number;
+    total: number;
+    has_more: boolean;
+  };
+}
+
+export interface TimelineReport {
+  id: string;
+  documentName: string;
+  documentType: string | null;
+  reportDate: string | null;
+  results: VerifiedHealthRecord[];
+}
+
+const API_PAGE_SIZE = 100;
+
+/** Fetch every endpoint page so client-side report grouping, counts and filters are complete. */
+export async function fetchVerifiedTimelineReports(): Promise<TimelineReport[]> {
+  const allRecords: VerifiedHealthRecord[] = [];
+  let offset = 0;
+  let total = 0;
+
+  do {
+    const { data } = await apiClient.get<RecordsPageResponse>('/records', {
+      params: { limit: API_PAGE_SIZE, offset },
+    });
+    const page = data.records.filter((record) => record.verified === true);
+    allRecords.push(...page);
+    total = data.pagination.total;
+    if (!data.pagination.has_more) break;
+    if (page.length === 0) {
+      throw new Error('The records API returned an incomplete timeline page.');
+    }
+    offset += data.pagination.limit;
+  } while (offset < total);
+
+  const grouped = new Map<string, TimelineReport>();
+  for (const record of allRecords) {
+    const document = record.source_document;
+    const report = grouped.get(document.id) ?? {
+      id: document.id,
+      documentName: document.file_name?.trim() || 'Unnamed source document',
+      documentType: document.document_type,
+      reportDate: record.report_date,
+      results: [],
+    };
+    // Keep the date supplied by medical_documents.report_date, never created_at.
+    if (!report.reportDate && record.report_date) report.reportDate = record.report_date;
+    report.results.push(record);
+    grouped.set(document.id, report);
+  }
+
+  return [...grouped.values()].sort((a, b) => {
+    const left = a.reportDate ?? '';
+    const right = b.reportDate ?? '';
+    return right.localeCompare(left) || a.documentName.localeCompare(b.documentName);
+  });
+}

@@ -4,13 +4,14 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import field_validator, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     supabase_url: str
     supabase_anon_key: str
+    gemini_api_key: SecretStr | None = None
     app_environment: Literal["development", "production"] = "development"
     cors_allowed_origins: str
     api_v1_prefix: str = "/api/v1"

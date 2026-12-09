@@ -2,3 +2,4 @@
 uvicorn[standard]>=0.34,<1.0
 supabase>=2.34,<3.0
 pydantic-settings>=2.7,<3.0
+google-genai>=3.8,<4.0
