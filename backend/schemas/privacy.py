@@ -55,6 +55,7 @@ class DataExportResponse(BaseModel):
     reminders: list[dict[str, Any]]
     alerts: list[dict[str, Any]]
     share_links: list[dict[str, Any]]
+    symptom_logs: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AccountDeleteRequest(BaseModel):

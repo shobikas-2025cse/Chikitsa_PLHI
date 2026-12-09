@@ -192,10 +192,12 @@ def test_log_scrubber_redacts_phi_and_tokens() -> None:
         {
             "authorization": "Bearer secret.jwt.token",
             "diagnosis": "Type 2 Diabetes",
-            "notes": "Contact user@example.com with Bearer abc.def",
+            "notes": "Sensitive patient notes",
+            "message_note": "Contact user@example.com with Bearer abc.def",
         },
     )
     assert scrubbed["authorization"] == "[REDACTED]"
     assert scrubbed["diagnosis"] == "[REDACTED]"
-    assert "[REDACTED_EMAIL]" in scrubbed["notes"]
-    assert "abc.def" not in scrubbed["notes"]
+    assert scrubbed["notes"] == "[REDACTED]"
+    assert "[REDACTED_EMAIL]" in scrubbed["message_note"]
+    assert "abc.def" not in scrubbed["message_note"]

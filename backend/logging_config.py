@@ -40,6 +40,13 @@ SENSITIVE_KEYS = frozenset(
         "summary_text",
         "health_content",
         "file_bytes",
+        "symptom_name",
+        "description",
+        "notes",
+        "free_text",
+        "raw_text",
+        "safety_notice",
+        "q",
     }
 )
 

@@ -7,6 +7,7 @@ import secrets
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import HTTPException, status
@@ -79,6 +80,39 @@ class DataStore(Protocol):
     async def export_user_data(self, owner_user_id: str) -> dict[str, Any]: ...
     async def delete_user_account(self, owner_user_id: str) -> tuple[int, dict[str, int]]: ...
     async def write_audit_log(self, entry: dict[str, Any]) -> None: ...
+    async def list_confirmed_medications(self, owner_user_id: str) -> list[dict[str, Any]]: ...
+    async def get_medication_for_linking(self, owner_user_id: str, medication_id: str) -> dict[str, Any]: ...
+    async def verify_profile_belongs_to_user(self, owner_user_id: str, profile_id: str) -> bool: ...
+    async def create_symptom_log(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+    async def list_symptom_logs(
+        self,
+        owner_user_id: str,
+        *,
+        limit: int,
+        offset: int,
+        severity: str | None = None,
+        entry_type: str | None = None,
+        medication_id: str | None = None,
+        from_dt: datetime | None = None,
+        to_dt: datetime | None = None,
+        q: str | None = None,
+        profile_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]: ...
+    async def get_symptom_log(self, owner_user_id: str, symptom_id: str) -> dict[str, Any] | None: ...
+    async def update_symptom_log(
+        self, owner_user_id: str, symptom_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None: ...
+    async def delete_symptom_log(self, owner_user_id: str, symptom_id: str) -> bool: ...
+    async def get_symptom_summary(self, owner_user_id: str) -> dict[str, Any]: ...
+    async def get_symptom_trends(
+        self,
+        owner_user_id: str,
+        *,
+        from_date: date,
+        to_date: date,
+        bucket: str,
+        tz_name: str,
+    ) -> list[dict[str, Any]]: ...
 
 
 class InMemoryStore:
@@ -98,6 +132,7 @@ class InMemoryStore:
         self.share_links: dict[str, dict[str, Any]] = {}
         self.ai_quotas: dict[tuple[str, str], int] = {}
         self.audit_logs: list[dict[str, Any]] = []
+        self.symptom_logs: dict[str, dict[str, Any]] = {}
 
     async def ping(self) -> bool:
         return True
@@ -456,6 +491,11 @@ class InMemoryStore:
                 for s in self.share_links.values()
                 if s["owner_user_id"] == owner_user_id
             ],
+            "symptom_logs": [
+                self._enrich_symptom(s)
+                for s in self.symptom_logs.values()
+                if s["user_id"] == owner_user_id
+            ],
         }
 
     async def delete_user_account(self, owner_user_id: str) -> tuple[int, dict[str, int]]:
@@ -475,6 +515,7 @@ class InMemoryStore:
             return len(ids)
 
         counts = {
+            "symptom_logs": _purge_dict(self.symptom_logs, key_field="user_id"),
             "share_links": _purge_dict(self.share_links),
             "alerts": _purge_dict(self.alerts),
             "reminders": _purge_dict(self.reminders),
@@ -492,6 +533,197 @@ class InMemoryStore:
 
     async def write_audit_log(self, entry: dict[str, Any]) -> None:
         self.audit_logs.append({"id": str(uuid.uuid4()), "created_at": _iso(_utc_now()), **entry})
+
+    def _enrich_symptom(self, row: dict[str, Any]) -> dict[str, Any]:
+        med_id = row.get("related_medication_id")
+        med_name = row.get("related_medication_name")
+        if med_id is None and med_name is None:
+            med_active: bool | None = None
+        elif med_id is None:
+            med_active = False
+        else:
+            evt = self.timeline_events.get(med_id)
+            med_active = bool(
+                evt
+                and evt.get("owner_user_id") == row["user_id"]
+                and evt.get("event_type") == "medication"
+                and evt.get("is_verified") is True
+            )
+        return {**row, "medication_is_active": med_active}
+
+    async def list_confirmed_medications(self, owner_user_id: str) -> list[dict[str, Any]]:
+        rows = [
+            {
+                "id": e["id"],
+                "name": e["title"],
+                "event_date": e["event_date"],
+                "family_member_id": e.get("family_member_id"),
+            }
+            for e in self.timeline_events.values()
+            if e["owner_user_id"] == owner_user_id
+            and e["event_type"] == "medication"
+            and e["is_verified"] is True
+        ]
+        rows.sort(key=lambda r: (r["event_date"], r["name"]), reverse=True)
+        return rows
+
+    async def get_medication_for_linking(self, owner_user_id: str, medication_id: str) -> dict[str, Any]:
+        evt = self.timeline_events.get(medication_id)
+        if not evt or evt["owner_user_id"] != owner_user_id or evt["event_type"] != "medication":
+            return {"found": False, "confirmed": False, "name": None}
+        return {
+            "found": True,
+            "confirmed": bool(evt.get("is_verified") is True),
+            "name": evt["title"],
+        }
+
+    async def verify_profile_belongs_to_user(self, owner_user_id: str, profile_id: str) -> bool:
+        fam = self.family_members.get(profile_id)
+        return bool(fam and fam["owner_user_id"] == owner_user_id)
+
+    async def create_symptom_log(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sid = str(uuid.uuid4())
+        now = _iso(_utc_now())
+        row = {
+            "id": sid,
+            "user_id": owner_user_id,
+            "created_at": now,
+            "updated_at": now,
+            **payload,
+        }
+        self.symptom_logs[sid] = row
+        return self._enrich_symptom(row)
+
+    async def list_symptom_logs(
+        self,
+        owner_user_id: str,
+        *,
+        limit: int,
+        offset: int,
+        severity: str | None = None,
+        entry_type: str | None = None,
+        medication_id: str | None = None,
+        from_dt: datetime | None = None,
+        to_dt: datetime | None = None,
+        q: str | None = None,
+        profile_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        rows = [s for s in self.symptom_logs.values() if s["user_id"] == owner_user_id]
+        if severity:
+            rows = [s for s in rows if s["severity"] == severity]
+        if entry_type:
+            rows = [s for s in rows if s["entry_type"] == entry_type]
+        if medication_id:
+            rows = [s for s in rows if s.get("related_medication_id") == medication_id]
+        if profile_id:
+            rows = [s for s in rows if s.get("profile_id") == profile_id]
+        if from_dt:
+            rows = [s for s in rows if datetime.fromisoformat(s["occurred_at"]) >= from_dt]
+        if to_dt:
+            rows = [s for s in rows if datetime.fromisoformat(s["occurred_at"]) <= to_dt]
+        if q:
+            needle = q.lower()
+            rows = [s for s in rows if needle in s["symptom_name"].lower()]
+        rows.sort(key=lambda r: (datetime.fromisoformat(r["occurred_at"]), r["id"]), reverse=True)
+        return [self._enrich_symptom(r) for r in rows[offset : offset + limit]], len(rows)
+
+    async def get_symptom_log(self, owner_user_id: str, symptom_id: str) -> dict[str, Any] | None:
+        row = self.symptom_logs.get(symptom_id)
+        if not row or row["user_id"] != owner_user_id:
+            return None
+        return self._enrich_symptom(row)
+
+    async def update_symptom_log(
+        self, owner_user_id: str, symptom_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        row = self.symptom_logs.get(symptom_id)
+        if not row or row["user_id"] != owner_user_id:
+            return None
+        row.update(payload)
+        row["updated_at"] = _iso(_utc_now())
+        return self._enrich_symptom(row)
+
+    async def delete_symptom_log(self, owner_user_id: str, symptom_id: str) -> bool:
+        row = self.symptom_logs.get(symptom_id)
+        if not row or row["user_id"] != owner_user_id:
+            return False
+        del self.symptom_logs[symptom_id]
+        return True
+
+    async def get_symptom_summary(self, owner_user_id: str) -> dict[str, Any]:
+        rows = [s for s in self.symptom_logs.values() if s["user_id"] == owner_user_id]
+        cutoff = _utc_now() - timedelta(days=30)
+        last_30 = sum(1 for r in rows if datetime.fromisoformat(r["occurred_at"]) >= cutoff)
+        sev_counts = {
+            "mild": sum(1 for r in rows if r["severity"] == "mild"),
+            "moderate": sum(1 for r in rows if r["severity"] == "moderate"),
+            "severe": sum(1 for r in rows if r["severity"] == "severe"),
+        }
+        grouped: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            key = r["symptom_name"].lower()
+            if key not in grouped:
+                grouped[key] = {"symptom_name": r["symptom_name"], "count": 0}
+            else:
+                grouped[key]["symptom_name"] = min(grouped[key]["symptom_name"], r["symptom_name"])
+            grouped[key]["count"] += 1
+        top = sorted(grouped.values(), key=lambda x: (-x["count"], x["symptom_name"]))[:5]
+        recent_rows = sorted(
+            rows, key=lambda r: (datetime.fromisoformat(r["occurred_at"]), r["id"]), reverse=True
+        )[:5]
+        return {
+            "total_entries": len(rows),
+            "entries_last_30_days": last_30,
+            "severity_counts": sev_counts,
+            "top_symptoms": top,
+            "recent_entries": [self._enrich_symptom(r) for r in recent_rows],
+        }
+
+    async def get_symptom_trends(
+        self,
+        owner_user_id: str,
+        *,
+        from_date: date,
+        to_date: date,
+        bucket: str,
+        tz_name: str,
+    ) -> list[dict[str, Any]]:
+        tz = ZoneInfo(tz_name)
+
+        def _bucket_start(d: date) -> date:
+            if bucket == "day":
+                return d
+            if bucket == "week":
+                return d - timedelta(days=d.weekday())
+            return d.replace(day=1)
+
+        def _next_bucket(d: date) -> date:
+            if bucket == "day":
+                return d + timedelta(days=1)
+            if bucket == "week":
+                return d + timedelta(days=7)
+            if d.month == 12:
+                return date(d.year + 1, 1, 1)
+            return date(d.year, d.month + 1, 1)
+
+        buckets: dict[date, dict[str, int]] = {}
+        cur = _bucket_start(from_date)
+        end_b = _bucket_start(to_date)
+        while cur <= end_b:
+            buckets[cur] = {"total_count": 0, "mild_count": 0, "moderate_count": 0, "severe_count": 0}
+            cur = _next_bucket(cur)
+
+        for row in self.symptom_logs.values():
+            if row["user_id"] != owner_user_id:
+                continue
+            local_date = datetime.fromisoformat(row["occurred_at"]).astimezone(tz).date()
+            if from_date <= local_date <= to_date:
+                b = _bucket_start(local_date)
+                if b in buckets:
+                    buckets[b]["total_count"] += 1
+                    buckets[b][f"{row['severity']}_count"] += 1
+
+        return [{"bucket_start": b_date, **counts} for b_date, counts in sorted(buckets.items())]
 
 
 class SupabaseStore:
@@ -514,7 +746,7 @@ class SupabaseStore:
         method: str,
         url: str,
         *,
-        params: dict[str, str] | None = None,
+        params: dict[str, str] | list[tuple[str, str | int | float | bool | None]] | None = None,
         json_body: Any = None,
         extra_headers: dict[str, str] | None = None,
         content: bytes | None = None,
@@ -999,6 +1231,7 @@ class SupabaseStore:
             "reminders": await _all("reminders"),
             "alerts": await _all("alerts"),
             "share_links": await _all("share_links"),
+            "symptom_logs": await _all("symptom_logs", "user_id"),
         }
 
     async def delete_user_account(self, owner_user_id: str) -> tuple[int, dict[str, int]]:
@@ -1025,3 +1258,213 @@ class SupabaseStore:
 
     async def write_audit_log(self, entry: dict[str, Any]) -> None:
         await self._request("POST", self._rest("audit_logs"), json_body=entry)
+
+    async def _enrich_supabase_symptoms(self, owner_user_id: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        med_ids = list({r["related_medication_id"] for r in rows if r.get("related_medication_id")})
+        active_ids: set[str] = set()
+        if med_ids:
+            med_resp = await self._request(
+                "GET",
+                self._rest("timeline_events"),
+                params={
+                    "owner_user_id": f"eq.{owner_user_id}",
+                    "event_type": "eq.medication",
+                    "is_verified": "eq.true",
+                    "id": f"in.({','.join(med_ids)})",
+                    "select": "id",
+                },
+            )
+            if med_resp.status_code == 200:
+                active_ids = {m["id"] for m in med_resp.json()}
+        enriched = []
+        for r in rows:
+            med_id = r.get("related_medication_id")
+            med_name = r.get("related_medication_name")
+            if med_id is None and med_name is None:
+                med_active: bool | None = None
+            elif med_id is None:
+                med_active = False
+            else:
+                med_active = med_id in active_ids
+            enriched.append({**r, "medication_is_active": med_active})
+        return enriched
+
+    async def list_confirmed_medications(self, owner_user_id: str) -> list[dict[str, Any]]:
+        resp = await self._request(
+            "GET",
+            self._rest("timeline_events"),
+            params={
+                "owner_user_id": f"eq.{owner_user_id}",
+                "event_type": "eq.medication",
+                "is_verified": "eq.true",
+                "order": "event_date.desc,title.asc",
+                "select": "id,title,event_date,family_member_id",
+            },
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        return [
+            {
+                "id": r["id"],
+                "name": r["title"],
+                "event_date": r["event_date"],
+                "family_member_id": r.get("family_member_id"),
+            }
+            for r in rows
+        ]
+
+    async def get_medication_for_linking(self, owner_user_id: str, medication_id: str) -> dict[str, Any]:
+        resp = await self._request(
+            "GET",
+            self._rest("timeline_events"),
+            params={
+                "id": f"eq.{medication_id}",
+                "owner_user_id": f"eq.{owner_user_id}",
+                "event_type": "eq.medication",
+                "select": "id,title,is_verified",
+            },
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return {"found": False, "confirmed": False, "name": None}
+        return {
+            "found": True,
+            "confirmed": bool(rows[0].get("is_verified") is True),
+            "name": rows[0]["title"],
+        }
+
+    async def verify_profile_belongs_to_user(self, owner_user_id: str, profile_id: str) -> bool:
+        resp = await self._request(
+            "GET",
+            self._rest("family_members"),
+            params={"id": f"eq.{profile_id}", "owner_user_id": f"eq.{owner_user_id}", "select": "id"},
+        )
+        return bool(resp.status_code == 200 and resp.json())
+
+    async def create_symptom_log(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        resp = await self._request(
+            "POST",
+            self._rest("symptom_logs"),
+            extra_headers={"Prefer": "return=representation"},
+            json_body={"user_id": owner_user_id, **payload},
+        )
+        resp.raise_for_status()
+        enriched = await self._enrich_supabase_symptoms(owner_user_id, [resp.json()[0]])
+        return enriched[0]
+
+    async def list_symptom_logs(
+        self,
+        owner_user_id: str,
+        *,
+        limit: int,
+        offset: int,
+        severity: str | None = None,
+        entry_type: str | None = None,
+        medication_id: str | None = None,
+        from_dt: datetime | None = None,
+        to_dt: datetime | None = None,
+        q: str | None = None,
+        profile_id: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        params: list[tuple[str, str | int | float | bool | None]] = [
+            ("user_id", f"eq.{owner_user_id}"),
+            ("order", "occurred_at.desc,id.desc"),
+            ("limit", str(limit)),
+            ("offset", str(offset)),
+        ]
+        if severity:
+            params.append(("severity", f"eq.{severity}"))
+        if entry_type:
+            params.append(("entry_type", f"eq.{entry_type}"))
+        if medication_id:
+            params.append(("related_medication_id", f"eq.{medication_id}"))
+        if profile_id:
+            params.append(("profile_id", f"eq.{profile_id}"))
+        if from_dt:
+            params.append(("occurred_at", f"gte.{from_dt.isoformat()}"))
+        if to_dt:
+            params.append(("occurred_at", f"lte.{to_dt.isoformat()}"))
+        if q:
+            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            params.append(("symptom_name", f"ilike.*{escaped}*"))
+        resp = await self._request(
+            "GET",
+            self._rest("symptom_logs"),
+            params=params,
+            extra_headers={"Prefer": "count=exact"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        total = int(resp.headers.get("Content-Range", "0/0").split("/")[-1])
+        return await self._enrich_supabase_symptoms(owner_user_id, rows), total
+
+    async def get_symptom_log(self, owner_user_id: str, symptom_id: str) -> dict[str, Any] | None:
+        resp = await self._request(
+            "GET",
+            self._rest("symptom_logs"),
+            params={"id": f"eq.{symptom_id}", "user_id": f"eq.{owner_user_id}"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return None
+        enriched = await self._enrich_supabase_symptoms(owner_user_id, [rows[0]])
+        return enriched[0]
+
+    async def update_symptom_log(
+        self, owner_user_id: str, symptom_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        resp = await self._request(
+            "PATCH",
+            self._rest("symptom_logs"),
+            params={"id": f"eq.{symptom_id}", "user_id": f"eq.{owner_user_id}"},
+            extra_headers={"Prefer": "return=representation"},
+            json_body=payload,
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return None
+        enriched = await self._enrich_supabase_symptoms(owner_user_id, [rows[0]])
+        return enriched[0]
+
+    async def delete_symptom_log(self, owner_user_id: str, symptom_id: str) -> bool:
+        resp = await self._request(
+            "DELETE",
+            self._rest("symptom_logs"),
+            params={"id": f"eq.{symptom_id}", "user_id": f"eq.{owner_user_id}"},
+            extra_headers={"Prefer": "return=representation"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        return len(rows) > 0
+
+    async def get_symptom_summary(self, owner_user_id: str) -> dict[str, Any]:
+        resp = await self._request(
+            "POST",
+            f"{self._base_url}/rest/v1/rpc/get_symptom_summary",
+            json_body={"p_user_id": owner_user_id},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        recent = await self._enrich_supabase_symptoms(owner_user_id, data.get("recent_entries", []))
+        data["recent_entries"] = recent
+        return data
+
+    async def get_symptom_trends(
+        self,
+        owner_user_id: str,
+        *,
+        from_date: date,
+        to_date: date,
+        bucket: str,
+        tz_name: str,
+    ) -> list[dict[str, Any]]:
+        resp = await self._request(
+            "POST",
+            f"{self._base_url}/rest/v1/rpc/get_symptom_trends",
+            json_body={
+                "p_user_id": owner_user_id,
+                "p_from": from_date.isoformat(),
+                "p_to": to_date.isoformat(),
+                "p_bucket": bucket,
+                "p_timezone": tz_name,
+            },
+        )
+        resp.raise_for_status()
+        return resp.json()

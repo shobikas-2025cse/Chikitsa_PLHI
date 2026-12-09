@@ -3,9 +3,10 @@ import { MedicalDisclaimerBanner } from './components/MedicalDisclaimerBanner';
 import { DashboardPage } from './pages/DashboardPage';
 import { PrivacyControlsPage } from './pages/PrivacyControlsPage';
 import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
+import { SymptomTrackingPage } from './pages/SymptomTrackingPage';
 import { TermsOfUsePage } from './pages/TermsOfUsePage';
 
-type ActiveTab = 'dashboard' | 'privacy-controls' | 'privacy' | 'terms';
+type ActiveTab = 'dashboard' | 'symptoms' | 'privacy-controls' | 'privacy' | 'terms';
 
 export const App: React.FC = () => {
   const [tab, setTab] = useState<ActiveTab>('dashboard');
@@ -28,6 +29,7 @@ export const App: React.FC = () => {
             {(
               [
                 ['dashboard', 'Records'],
+                ['symptoms', 'Symptoms'],
                 ['privacy-controls', 'Privacy Controls'],
                 ['privacy', 'Privacy Policy'],
                 ['terms', 'Terms'],
@@ -53,6 +55,7 @@ export const App: React.FC = () => {
 
       <main id="main-content" className="mx-auto max-w-5xl px-4 py-6">
         {tab === 'dashboard' && <DashboardPage />}
+        {tab === 'symptoms' && <SymptomTrackingPage />}
         {tab === 'privacy-controls' && <PrivacyControlsPage />}
         {tab === 'privacy' && <PrivacyPolicyPage />}
         {tab === 'terms' && <TermsOfUsePage />}

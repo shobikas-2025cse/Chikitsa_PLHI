@@ -15,4 +15,5 @@ See versioned migrations in [database/migrations/](file:///c:/Users/vanth/OneDri
   10. `background_jobs` (`auth.uid() = owner_user_id`)
   11. `user_ai_quotas` (`auth.uid() = user_id`)
   12. `audit_logs` (`auth.uid() = user_id` SELECT only; no PHI stored)
+  13. `symptom_logs` (`auth.uid() = user_id`; `related_medication_id` -> `timeline_events(id)` confirmed medications; `profile_id` -> `family_members(id)`; `get_symptom_summary` & `get_symptom_trends` `SECURITY INVOKER` RPCs)
 - **Private Storage Bucket:** `health-documents` (`public = false`, 10 MB max, MIME restricted to `image/jpeg`, `image/png`, `application/pdf`, RLS prefix `<auth.uid()>/`).

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 
 from backend.config import Settings, get_settings
 from backend.logging_config import configure_logging, configure_sentry
-from backend.routes import documents, health, privacy, shares
+from backend.routes import documents, health, privacy, shares, symptoms
 from backend.schemas.common import ErrorResponse
 from backend.security import SecurityHeadersMiddleware
 from backend.services.store import StoreUnavailableError
@@ -39,7 +39,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=cfg.cors_origins_list,
         allow_credentials=True,
-        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     )
 
@@ -105,6 +105,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(documents.router)
     app.include_router(shares.router)
     app.include_router(privacy.router)
+    app.include_router(symptoms.router)
     return app
 
 

@@ -36,7 +36,12 @@ class Settings(BaseSettings):
     rate_limit_upload_per_minute: int = Field(default=5, ge=1, le=200)
     rate_limit_auth_per_minute: int = Field(default=10, ge=1, le=200)
     rate_limit_api_per_minute: int = Field(default=60, ge=5, le=2000)
+    rate_limit_symptoms_write_per_minute: int = Field(default=30, ge=1, le=500)
     daily_ai_quota_per_user: int = Field(default=20, ge=1, le=500)
+
+    default_timezone: str = "Asia/Kolkata"
+    emergency_helpline_number: str = "112"
+    symptoms_ai_organise_enabled: bool = False
 
     sentry_dsn: str = ""
     sentry_traces_sample_rate: float = Field(default=0.05, ge=0.0, le=1.0)

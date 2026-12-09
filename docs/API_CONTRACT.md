@@ -26,3 +26,12 @@ All `/api/v1/*` endpoints (except `/api/v1/shares/public/{raw_token}`) require `
 | `GET` | `/api/v1/shares` | JWT | Paginated list of share links |
 | `POST` | `/api/v1/shares/{id}/revoke` | JWT | Immediately revoke share link |
 | `GET` | `/api/v1/shares/public/{raw_token}` | Token | Read-only doctor summary + medical disclaimer |
+| `GET` | `/api/symptoms/medications` | JWT | List user's confirmed medications for symptom linking |
+| `GET` | `/api/symptoms/summary` | JWT | Total, 30-day, top 5 symptoms, severity counts, and 5 recent entries |
+| `GET` | `/api/symptoms/trends` | JWT | SQL-aggregated continuous timezone buckets (`day\|week\|month`) |
+| `POST` | `/api/symptoms/organise` | JWT | Optional Gemini draft structuring (`SYMPTOMS_AI_ORGANISE_ENABLED`); saves nothing |
+| `POST` | `/api/symptoms` | JWT | Create symptom or user-reported possible side-effect log |
+| `GET` | `/api/symptoms` | JWT | Paginated, filtered symptom history (`limit`, `offset`, `q`, `severity`, `entry_type`, `medication_id`, `from`, `to`, `profile_id`) |
+| `GET` | `/api/symptoms/{id}` | JWT | Fetch single symptom entry owned by caller |
+| `PUT` | `/api/symptoms/{id}` | JWT | Update symptom entry owned by caller |
+| `DELETE` | `/api/symptoms/{id}` | JWT | Delete symptom entry owned by caller |
