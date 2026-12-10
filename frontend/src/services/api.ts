@@ -11,6 +11,69 @@ export interface ConsentPayload {
   ai_provider_disclosed: boolean;
 }
 
+export interface LocalAuthSession {
+  access_token: string;
+  user_id: string;
+  email: string;
+}
+
+export interface DocumentItem {
+  id: string;
+  document_type: string;
+  original_filename_sanitized: string;
+  mime_type: string;
+  byte_size: number;
+  extraction_status: string;
+  uploaded_at: string;
+}
+
+export interface ReminderItem {
+  id: string;
+  title: string;
+  schedule_type: string;
+  due_at: string;
+  status: string;
+}
+
+export interface TimelineItem {
+  id: string;
+  event_type: string;
+  title: string;
+  event_date: string | null;
+  summary_text: string | null;
+  verified_by_user: boolean;
+}
+
+const LOCAL_SESSION_STORAGE_KEY = 'chikitsa_local_session_v1';
+
+export function getStoredLocalSession(): LocalAuthSession | null {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(LOCAL_SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<LocalAuthSession>;
+    if (parsed.access_token && parsed.user_id && parsed.email) {
+      return parsed as LocalAuthSession;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredLocalSession(session: LocalAuthSession | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return;
+    if (!session) {
+      window.sessionStorage.removeItem(LOCAL_SESSION_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(LOCAL_SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore restricted storage environments (e.g. headless tests)
+  }
+}
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -21,9 +84,13 @@ export class ApiError extends Error {
 
 async function getAccessToken(): Promise<string | null> {
   const client = getSupabaseClient();
-  if (!client) return null;
-  const { data } = await client.auth.getSession();
-  return data.session?.access_token ?? null;
+  if (client) {
+    const { data } = await client.auth.getSession();
+    if (data.session?.access_token) {
+      return data.session.access_token;
+    }
+  }
+  return getStoredLocalSession()?.access_token ?? null;
 }
 
 export async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -61,6 +128,27 @@ export async function requestJson<T>(path: string, init: RequestInit = {}): Prom
 }
 
 export const chikitsaApi = {
+  getAuthMode() {
+    return requestJson<{ mode: 'local_dev' | 'supabase'; supabase_configured: boolean }>(
+      '/api/v1/auth/mode',
+    );
+  },
+  async startLocalSession(email = 'patient@chikitsa.local') {
+    const session = await requestJson<LocalAuthSession & { token_type: string; expires_in: number }>(
+      '/api/v1/auth/local-session',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      },
+    );
+    const clean: LocalAuthSession = {
+      access_token: session.access_token,
+      user_id: session.user_id,
+      email: session.email,
+    };
+    setStoredLocalSession(clean);
+    return clean;
+  },
   recordConsent(payload: ConsentPayload) {
     return requestJson('/api/v1/privacy/consent', {
       method: 'POST',
@@ -68,7 +156,9 @@ export const chikitsaApi = {
     });
   },
   listConsents() {
-    return requestJson<Array<Record<string, unknown>>>('/api/v1/privacy/consent');
+    return requestJson<Array<{ consent_type: string; granted: boolean; withdrawn_at: string | null }>>(
+      '/api/v1/privacy/consent',
+    );
   },
   withdrawConsent(consentType: ConsentPayload['consent_type']) {
     return requestJson('/api/v1/privacy/withdraw-consent', {
@@ -89,15 +179,31 @@ export const chikitsaApi = {
     const form = new FormData();
     form.append('file', file);
     form.append('document_type', documentType);
-    return requestJson<{ document: { id: string }; job_id: string; message: string }>(
+    return requestJson<{ document: DocumentItem; job_id: string; message: string }>(
       '/api/v1/documents/upload',
       { method: 'POST', body: form },
     );
+  },
+  listDocuments() {
+    return requestJson<{ items: DocumentItem[]; total: number }>('/api/v1/documents?limit=25');
   },
   getJobStatus(jobId: string) {
     return requestJson<{ id: string; status: string; error_message?: string }>(`/api/v1/jobs/${jobId}`);
   },
   listTimeline() {
-    return requestJson<{ items: Array<Record<string, unknown>>; total: number }>('/api/v1/timeline');
+    return requestJson<{ items: TimelineItem[]; total: number }>('/api/v1/timeline?limit=25');
+  },
+  listReminders() {
+    return requestJson<{ items: ReminderItem[]; total: number }>('/api/v1/reminders?limit=50');
+  },
+  createReminder(payload: {
+    title: string;
+    schedule_type: 'daily' | 'weekly' | 'follow_up' | 'custom';
+    due_at: string;
+  }) {
+    return requestJson<ReminderItem>('/api/v1/reminders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 };

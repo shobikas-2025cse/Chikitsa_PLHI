@@ -47,6 +47,18 @@ SENSITIVE_KEYS = frozenset(
         "raw_text",
         "safety_notice",
         "q",
+        "generated_content",
+        "patient_consultation_notes",
+        "source_record_references",
+        "medical_history",
+        "allergies",
+        "lab_results",
+        "latitude",
+        "longitude",
+        "endpoint",
+        "p256dh",
+        "auth_secret",
+        "address",
     }
 )
 

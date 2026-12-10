@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import threading
 import time
 import uuid
@@ -59,6 +60,18 @@ class SlidingWindowRateLimiter:
 
 rate_limiter = SlidingWindowRateLimiter()
 _jwks_clients: dict[str, PyJWKClient] = {}
+_LOCAL_DEV_JWT_SECRET = secrets.token_urlsafe(32)
+
+
+def get_local_dev_jwt_secret(settings: Settings) -> str | None:
+    """Return ephemeral HS256 secret ONLY for unconfigured local development."""
+    if (
+        settings.app_env == "development"
+        and not settings.supabase_url.strip()
+        and not settings.supabase_jwt_secret.strip()
+    ):
+        return _LOCAL_DEV_JWT_SECRET
+    return None
 
 
 def _get_jwks_client(supabase_url: str) -> PyJWKClient:
@@ -82,14 +95,15 @@ def decode_supabase_jwt(token: str, settings: Settings) -> AuthenticatedUser:
 
     try:
         if alg.startswith("HS"):
-            if not settings.supabase_jwt_secret:
+            hs_secret = settings.supabase_jwt_secret.strip() or get_local_dev_jwt_secret(settings)
+            if not hs_secret:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Authentication configuration unavailable.",
                 )
             payload = jwt.decode(
                 token,
-                settings.supabase_jwt_secret,
+                hs_secret,
                 algorithms=["HS256"],
                 audience="authenticated",
                 options={"require": ["sub", "exp"]},

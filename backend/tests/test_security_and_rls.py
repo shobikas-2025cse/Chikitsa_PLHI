@@ -154,3 +154,33 @@ def test_injection_payloads_in_text_fields_handled_safely(client: TestClient) ->
     )
     assert resp.status_code == 201
     assert resp.json()["title"] == sqli_title
+
+
+def test_local_dev_session_disabled_in_test_and_production_and_isolated_in_dev() -> None:
+    from backend.config import get_settings
+    from backend.main import create_app
+
+    # Disabled in production
+    prod_cfg = Settings(
+        app_env="production",
+        allowed_origins="https://app.chikitsa.in",
+        supabase_url="https://demo.supabase.co",
+        supabase_jwt_secret="secret",
+    )
+    prod_app = create_app(prod_cfg)
+    prod_app.dependency_overrides[get_settings] = lambda: prod_cfg
+    assert TestClient(prod_app).post("/api/v1/auth/local-session").status_code == 404
+
+    # Enabled ONLY when app_env == development and supabase is unconfigured, still enforcing JWT auth
+    dev_cfg = Settings(app_env="development", allowed_origins="http://localhost:5173")
+    dev_app = create_app(dev_cfg)
+    dev_app.dependency_overrides[get_settings] = lambda: dev_cfg
+    dev_client = TestClient(dev_app)
+
+    assert dev_client.get("/api/v1/auth/mode").json()["mode"] == "local_dev"
+    assert dev_client.get("/api/hospital-locations").status_code == 401
+
+    sess_a = dev_client.post("/api/v1/auth/local-session", json={"email": "alice@chikitsa.local"})
+    assert sess_a.status_code == 200
+    tok_a = sess_a.json()["access_token"]
+    assert dev_client.get("/api/hospital-locations", headers={"Authorization": f"Bearer {tok_a}"}).status_code == 200

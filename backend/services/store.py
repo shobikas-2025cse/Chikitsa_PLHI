@@ -113,6 +113,40 @@ class DataStore(Protocol):
         bucket: str,
         tz_name: str,
     ) -> list[dict[str, Any]]: ...
+    async def fetch_patient_longitudinal_records(
+        self, owner_user_id: str, profile_id: str | None = None
+    ) -> dict[str, Any]: ...
+    async def create_doctor_brief(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+    async def list_doctor_briefs(
+        self, owner_user_id: str, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]: ...
+    async def get_doctor_brief(self, owner_user_id: str, brief_id: str) -> dict[str, Any] | None: ...
+    async def approve_doctor_brief(
+        self, owner_user_id: str, brief_id: str, notes: str | None
+    ) -> dict[str, Any] | None: ...
+    async def verify_reminder_belongs_to_user(self, owner_user_id: str, reminder_id: str) -> str | None: ...
+    async def create_hospital_location(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+    async def list_hospital_locations(self, owner_user_id: str) -> list[dict[str, Any]]: ...
+    async def get_hospital_location(self, owner_user_id: str, location_id: str) -> dict[str, Any] | None: ...
+    async def update_hospital_location(
+        self, owner_user_id: str, location_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None: ...
+    async def update_hospital_geofence_state(
+        self, owner_user_id: str, location_id: str, patch: dict[str, Any]
+    ) -> None: ...
+    async def delete_hospital_location(self, owner_user_id: str, location_id: str) -> bool: ...
+    async def get_location_settings(self, owner_user_id: str) -> dict[str, Any]: ...
+    async def upsert_location_settings(self, owner_user_id: str, patch: dict[str, Any]) -> dict[str, Any]: ...
+    async def upsert_push_subscription(
+        self, owner_user_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]: ...
+    async def deactivate_push_subscription(self, owner_user_id: str, endpoint: str) -> bool: ...
+    async def list_active_push_subscriptions(self, owner_user_id: str) -> list[dict[str, Any]]: ...
+    async def create_location_event(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]: ...
+    async def list_location_events(
+        self, owner_user_id: str, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]: ...
+    async def has_approved_doctor_brief(self, owner_user_id: str) -> bool: ...
 
 
 class InMemoryStore:
@@ -133,6 +167,11 @@ class InMemoryStore:
         self.ai_quotas: dict[tuple[str, str], int] = {}
         self.audit_logs: list[dict[str, Any]] = []
         self.symptom_logs: dict[str, dict[str, Any]] = {}
+        self.doctor_briefs: dict[str, dict[str, Any]] = {}
+        self.hospital_locations: dict[str, dict[str, Any]] = {}
+        self.location_settings: dict[str, dict[str, Any]] = {}
+        self.push_subscriptions: dict[str, dict[str, Any]] = {}
+        self.location_events: dict[str, dict[str, Any]] = {}
 
     async def ping(self) -> bool:
         return True
@@ -496,6 +535,16 @@ class InMemoryStore:
                 for s in self.symptom_logs.values()
                 if s["user_id"] == owner_user_id
             ],
+            "doctor_briefs": [
+                b for b in self.doctor_briefs.values() if b["user_id"] == owner_user_id
+            ],
+            "hospital_locations": [
+                h for h in self.hospital_locations.values() if h["user_id"] == owner_user_id
+            ],
+            "location_reminder_settings": self.location_settings.get(owner_user_id),
+            "location_notification_events": [
+                e for e in self.location_events.values() if e["user_id"] == owner_user_id
+            ],
         }
 
     async def delete_user_account(self, owner_user_id: str) -> tuple[int, dict[str, int]]:
@@ -515,6 +564,11 @@ class InMemoryStore:
             return len(ids)
 
         counts = {
+            "location_notification_events": _purge_dict(self.location_events, key_field="user_id"),
+            "push_subscriptions": _purge_dict(self.push_subscriptions, key_field="user_id"),
+            "hospital_locations": _purge_dict(self.hospital_locations, key_field="user_id"),
+            "location_reminder_settings": 1 if self.location_settings.pop(owner_user_id, None) else 0,
+            "doctor_briefs": _purge_dict(self.doctor_briefs, key_field="user_id"),
             "symptom_logs": _purge_dict(self.symptom_logs, key_field="user_id"),
             "share_links": _purge_dict(self.share_links),
             "alerts": _purge_dict(self.alerts),
@@ -724,6 +778,263 @@ class InMemoryStore:
                     buckets[b][f"{row['severity']}_count"] += 1
 
         return [{"bucket_start": b_date, **counts} for b_date, counts in sorted(buckets.items())]
+
+    async def fetch_patient_longitudinal_records(
+        self, owner_user_id: str, profile_id: str | None = None
+    ) -> dict[str, Any]:
+        def _match_profile(row: dict[str, Any], field: str = "family_member_id") -> bool:
+            if profile_id is None:
+                return True
+            return row.get(field) == profile_id
+
+        docs = [
+            d
+            for d in self.documents.values()
+            if d["owner_user_id"] == owner_user_id and _match_profile(d)
+        ]
+        doc_ids = {d["id"] for d in docs}
+        extractions = [
+            e
+            for e in self.extractions.values()
+            if e["owner_user_id"] == owner_user_id and (profile_id is None or e["document_id"] in doc_ids)
+        ]
+        timeline = [
+            t
+            for t in self.timeline_events.values()
+            if t["owner_user_id"] == owner_user_id and _match_profile(t)
+        ]
+        reminders = [
+            r
+            for r in self.reminders.values()
+            if r["owner_user_id"] == owner_user_id and _match_profile(r)
+        ]
+        alerts = [
+            a
+            for a in self.alerts.values()
+            if a["owner_user_id"] == owner_user_id and _match_profile(a)
+        ]
+        symptoms = [
+            self._enrich_symptom(s)
+            for s in self.symptom_logs.values()
+            if s["user_id"] == owner_user_id and _match_profile(s, "profile_id")
+        ]
+        briefs = [
+            b
+            for b in self.doctor_briefs.values()
+            if b["user_id"] == owner_user_id and _match_profile(b, "profile_id")
+        ]
+        briefs.sort(key=lambda b: (b["version"], b["generated_at"]), reverse=True)
+        return {
+            "profile": self.profiles.get(owner_user_id),
+            "family_member": self.family_members.get(profile_id) if profile_id else None,
+            "documents": docs,
+            "extractions": extractions,
+            "timeline_events": timeline,
+            "reminders": reminders,
+            "alerts": alerts,
+            "symptom_logs": symptoms,
+            "previous_briefs": briefs[:3],
+        }
+
+    async def create_doctor_brief(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        existing = [b for b in self.doctor_briefs.values() if b["user_id"] == owner_user_id]
+        next_version = max((int(b["version"]) for b in existing), default=0) + 1
+        bid = str(uuid.uuid4())
+        now = _iso(_utc_now())
+        row = {
+            "id": bid,
+            "user_id": owner_user_id,
+            "version": next_version,
+            "generated_at": now,
+            "approved_at": None,
+            "patient_consultation_notes": None,
+            "created_at": now,
+            "updated_at": now,
+            **payload,
+        }
+        self.doctor_briefs[bid] = row
+        return row
+
+    async def list_doctor_briefs(
+        self, owner_user_id: str, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        rows = [b for b in self.doctor_briefs.values() if b["user_id"] == owner_user_id]
+        rows.sort(key=lambda b: (b["version"], b["generated_at"]), reverse=True)
+        return rows[offset : offset + limit], len(rows)
+
+    async def get_doctor_brief(self, owner_user_id: str, brief_id: str) -> dict[str, Any] | None:
+        row = self.doctor_briefs.get(brief_id)
+        if not row or row["user_id"] != owner_user_id:
+            return None
+        return row
+
+    async def approve_doctor_brief(
+        self, owner_user_id: str, brief_id: str, notes: str | None
+    ) -> dict[str, Any] | None:
+        row = self.doctor_briefs.get(brief_id)
+        if not row or row["user_id"] != owner_user_id:
+            return None
+        now = _iso(_utc_now())
+        row["status"] = "approved"
+        row["approved_at"] = row["approved_at"] or now
+        row["updated_at"] = now
+        if notes is not None:
+            row["patient_consultation_notes"] = notes
+        return row
+
+    def _enrich_hospital(self, owner_user_id: str, row: dict[str, Any]) -> dict[str, Any]:
+        rem_id = row.get("linked_reminder_id")
+        rem_title = None
+        rem_due_at = None
+        if rem_id and rem_id in self.reminders and self.reminders[rem_id]["owner_user_id"] == owner_user_id:
+            rem_title = self.reminders[rem_id]["title"]
+            rem_due_at = self.reminders[rem_id].get("due_at")
+        return {**row, "linked_reminder_title": rem_title, "linked_reminder_due_at": rem_due_at}
+
+    async def verify_reminder_belongs_to_user(self, owner_user_id: str, reminder_id: str) -> str | None:
+        rem = self.reminders.get(reminder_id)
+        if not rem or rem["owner_user_id"] != owner_user_id:
+            return None
+        return str(rem["title"])
+
+    async def create_hospital_location(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        hid = str(uuid.uuid4())
+        now = _iso(_utc_now())
+        row = {
+            "id": hid,
+            "user_id": owner_user_id,
+            "inside_geofence": False,
+            "last_entered_at": None,
+            "last_exited_at": None,
+            "last_notified_at": None,
+            "created_at": now,
+            "updated_at": now,
+            **payload,
+        }
+        self.hospital_locations[hid] = row
+        return self._enrich_hospital(owner_user_id, row)
+
+    async def list_hospital_locations(self, owner_user_id: str) -> list[dict[str, Any]]:
+        rows = [h for h in self.hospital_locations.values() if h["user_id"] == owner_user_id]
+        rows.sort(key=lambda r: r["created_at"], reverse=True)
+        return [self._enrich_hospital(owner_user_id, r) for r in rows]
+
+    async def get_hospital_location(self, owner_user_id: str, location_id: str) -> dict[str, Any] | None:
+        row = self.hospital_locations.get(location_id)
+        if not row or row["user_id"] != owner_user_id:
+            return None
+        return self._enrich_hospital(owner_user_id, row)
+
+    async def update_hospital_location(
+        self, owner_user_id: str, location_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        row = self.hospital_locations.get(location_id)
+        if not row or row["user_id"] != owner_user_id:
+            return None
+        row.update(payload)
+        row["updated_at"] = _iso(_utc_now())
+        return self._enrich_hospital(owner_user_id, row)
+
+    async def update_hospital_geofence_state(
+        self, owner_user_id: str, location_id: str, patch: dict[str, Any]
+    ) -> None:
+        row = self.hospital_locations.get(location_id)
+        if row and row["user_id"] == owner_user_id:
+            row.update(patch)
+            row["updated_at"] = _iso(_utc_now())
+
+    async def delete_hospital_location(self, owner_user_id: str, location_id: str) -> bool:
+        row = self.hospital_locations.get(location_id)
+        if not row or row["user_id"] != owner_user_id:
+            return False
+        del self.hospital_locations[location_id]
+        return True
+
+    async def get_location_settings(self, owner_user_id: str) -> dict[str, Any]:
+        row = self.location_settings.get(owner_user_id)
+        if not row:
+            row = {
+                "user_id": owner_user_id,
+                "location_reminders_enabled": False,
+                "consent_granted_at": None,
+                "consent_revoked_at": None,
+                "cooldown_minutes": 180,
+                "notify_on_arrival": True,
+                "notify_doctor_brief": True,
+                "notify_upcoming_appointment": True,
+                "updated_at": _iso(_utc_now()),
+            }
+            self.location_settings[owner_user_id] = row
+        has_sub = any(
+            s["user_id"] == owner_user_id and s.get("active", True)
+            for s in self.push_subscriptions.values()
+        )
+        return {**row, "has_active_push_subscription": has_sub}
+
+    async def upsert_location_settings(self, owner_user_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        cur = await self.get_location_settings(owner_user_id)
+        cur.pop("has_active_push_subscription", None)
+        cur.update(patch)
+        cur["updated_at"] = _iso(_utc_now())
+        self.location_settings[owner_user_id] = cur
+        return await self.get_location_settings(owner_user_id)
+
+    async def upsert_push_subscription(
+        self, owner_user_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        now = _iso(_utc_now())
+        for existing in self.push_subscriptions.values():
+            if existing["endpoint"] == payload["endpoint"]:
+                if existing["user_id"] != owner_user_id:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Subscription endpoint cannot be reassigned across accounts.",
+                    )
+                existing.update({**payload, "active": True, "updated_at": now})
+                return existing
+        sid = str(uuid.uuid4())
+        row = {"id": sid, "user_id": owner_user_id, "active": True, "created_at": now, "updated_at": now, **payload}
+        self.push_subscriptions[sid] = row
+        return row
+
+    async def deactivate_push_subscription(self, owner_user_id: str, endpoint: str) -> bool:
+        for existing in self.push_subscriptions.values():
+            if existing["user_id"] == owner_user_id and existing["endpoint"] == endpoint:
+                existing["active"] = False
+                existing["updated_at"] = _iso(_utc_now())
+                return True
+        return False
+
+    async def list_active_push_subscriptions(self, owner_user_id: str) -> list[dict[str, Any]]:
+        return [
+            s
+            for s in self.push_subscriptions.values()
+            if s["user_id"] == owner_user_id and s.get("active", True)
+        ]
+
+    async def create_location_event(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        eid = str(uuid.uuid4())
+        row = {"id": eid, "user_id": owner_user_id, "created_at": _iso(_utc_now()), **payload}
+        self.location_events[eid] = row
+        hosp = self.hospital_locations.get(payload["hospital_location_id"])
+        return {**row, "hospital_name": hosp["hospital_name"] if hosp else None}
+
+    async def list_location_events(
+        self, owner_user_id: str, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        rows = [e for e in self.location_events.values() if e["user_id"] == owner_user_id]
+        rows.sort(key=lambda r: r["created_at"], reverse=True)
+        enriched = []
+        for r in rows[offset : offset + limit]:
+            hosp = self.hospital_locations.get(r["hospital_location_id"])
+            enriched.append({**r, "hospital_name": hosp["hospital_name"] if hosp else None})
+        return enriched, len(rows)
+
+    async def has_approved_doctor_brief(self, owner_user_id: str) -> bool:
+        return any(
+            b["user_id"] == owner_user_id and b["status"] == "approved"
+            for b in self.doctor_briefs.values()
+        )
 
 
 class SupabaseStore:
@@ -1232,6 +1543,9 @@ class SupabaseStore:
             "alerts": await _all("alerts"),
             "share_links": await _all("share_links"),
             "symptom_logs": await _all("symptom_logs", "user_id"),
+            "doctor_briefs": await _all("doctor_briefs", "user_id"),
+            "hospital_locations": await _all("hospital_locations", "user_id"),
+            "location_notification_events": await _all("location_notification_events", "user_id"),
         }
 
     async def delete_user_account(self, owner_user_id: str) -> tuple[int, dict[str, int]]:
@@ -1468,3 +1782,329 @@ class SupabaseStore:
         )
         resp.raise_for_status()
         return resp.json()
+
+    async def fetch_patient_longitudinal_records(
+        self, owner_user_id: str, profile_id: str | None = None
+    ) -> dict[str, Any]:
+        async def _get(table: str, user_col: str = "owner_user_id", extra: dict[str, str] | None = None) -> list[dict[str, Any]]:
+            params: dict[str, str] = {user_col: f"eq.{owner_user_id}"}
+            if extra:
+                params.update(extra)
+            resp = await self._request("GET", self._rest(table), params=params)
+            return resp.json() if resp.status_code == 200 else []
+
+        prof_extra = {"family_member_id": f"eq.{profile_id}"} if profile_id else None
+        docs = await _get("documents", extra=prof_extra)
+        doc_ids = {d["id"] for d in docs}
+        extractions = await _get("extractions")
+        if profile_id:
+            extractions = [e for e in extractions if e["document_id"] in doc_ids]
+        timeline = await _get("timeline_events", extra=prof_extra)
+        reminders = await _get("reminders", extra=prof_extra)
+        alerts = await _get("alerts", extra=prof_extra)
+        symptoms = await _get(
+            "symptom_logs",
+            user_col="user_id",
+            extra={"profile_id": f"eq.{profile_id}"} if profile_id else None,
+        )
+        symptoms = await self._enrich_supabase_symptoms(owner_user_id, symptoms)
+        brief_params: dict[str, str] = {"user_id": f"eq.{owner_user_id}", "order": "version.desc", "limit": "3"}
+        if profile_id:
+            brief_params["profile_id"] = f"eq.{profile_id}"
+        briefs_resp = await self._request("GET", self._rest("doctor_briefs"), params=brief_params)
+        profiles = await _get("profiles", user_col="id")
+        fam_member = None
+        if profile_id:
+            fam_rows = await _get("family_members", extra={"id": f"eq.{profile_id}"})
+            fam_member = fam_rows[0] if fam_rows else None
+        return {
+            "profile": profiles[0] if profiles else None,
+            "family_member": fam_member,
+            "documents": docs,
+            "extractions": extractions,
+            "timeline_events": timeline,
+            "reminders": reminders,
+            "alerts": alerts,
+            "symptom_logs": symptoms,
+            "previous_briefs": briefs_resp.json() if briefs_resp.status_code == 200 else [],
+        }
+
+    async def create_doctor_brief(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        latest_resp = await self._request(
+            "GET",
+            self._rest("doctor_briefs"),
+            params={"user_id": f"eq.{owner_user_id}", "order": "version.desc", "limit": "1", "select": "version"},
+        )
+        latest_rows = latest_resp.json() if latest_resp.status_code == 200 else []
+        next_version = int(latest_rows[0]["version"]) + 1 if latest_rows else 1
+        resp = await self._request(
+            "POST",
+            self._rest("doctor_briefs"),
+            extra_headers={"Prefer": "return=representation"},
+            json_body={"user_id": owner_user_id, "version": next_version, **payload},
+        )
+        resp.raise_for_status()
+        return resp.json()[0]
+
+    async def list_doctor_briefs(
+        self, owner_user_id: str, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        resp = await self._request(
+            "GET",
+            self._rest("doctor_briefs"),
+            params={
+                "user_id": f"eq.{owner_user_id}",
+                "order": "version.desc,generated_at.desc",
+                "limit": str(limit),
+                "offset": str(offset),
+            },
+            extra_headers={"Prefer": "count=exact"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        total = int(resp.headers.get("Content-Range", "0/0").split("/")[-1])
+        return rows, total
+
+    async def get_doctor_brief(self, owner_user_id: str, brief_id: str) -> dict[str, Any] | None:
+        resp = await self._request(
+            "GET",
+            self._rest("doctor_briefs"),
+            params={"id": f"eq.{brief_id}", "user_id": f"eq.{owner_user_id}"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        return rows[0] if rows else None
+
+    async def approve_doctor_brief(
+        self, owner_user_id: str, brief_id: str, notes: str | None
+    ) -> dict[str, Any] | None:
+        existing = await self.get_doctor_brief(owner_user_id, brief_id)
+        if not existing:
+            return None
+        now = _iso(_utc_now())
+        patch_body: dict[str, Any] = {
+            "status": "approved",
+            "approved_at": existing.get("approved_at") or now,
+            "updated_at": now,
+        }
+        if notes is not None:
+            patch_body["patient_consultation_notes"] = notes
+        resp = await self._request(
+            "PATCH",
+            self._rest("doctor_briefs"),
+            params={"id": f"eq.{brief_id}", "user_id": f"eq.{owner_user_id}"},
+            extra_headers={"Prefer": "return=representation"},
+            json_body=patch_body,
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        return rows[0] if rows else None
+
+    async def _enrich_supabase_hospitals(self, owner_user_id: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        rem_ids = list({r["linked_reminder_id"] for r in rows if r.get("linked_reminder_id")})
+        rem_map: dict[str, dict[str, Any]] = {}
+        if rem_ids:
+            rem_resp = await self._request(
+                "GET",
+                self._rest("reminders"),
+                params={
+                    "owner_user_id": f"eq.{owner_user_id}",
+                    "id": f"in.({','.join(rem_ids)})",
+                    "select": "id,title,due_at",
+                },
+            )
+            if rem_resp.status_code == 200:
+                rem_map = {r["id"]: r for r in rem_resp.json()}
+        return [
+            {
+                **r,
+                "linked_reminder_title": rem_map.get(str(r["linked_reminder_id"]), {}).get("title")
+                if r.get("linked_reminder_id")
+                else None,
+                "linked_reminder_due_at": rem_map.get(str(r["linked_reminder_id"]), {}).get("due_at")
+                if r.get("linked_reminder_id")
+                else None,
+            }
+            for r in rows
+        ]
+
+    async def verify_reminder_belongs_to_user(self, owner_user_id: str, reminder_id: str) -> str | None:
+        resp = await self._request(
+            "GET",
+            self._rest("reminders"),
+            params={"id": f"eq.{reminder_id}", "owner_user_id": f"eq.{owner_user_id}", "select": "id,title"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        return str(rows[0]["title"]) if rows else None
+
+    async def create_hospital_location(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        resp = await self._request(
+            "POST",
+            self._rest("hospital_locations"),
+            extra_headers={"Prefer": "return=representation"},
+            json_body={"user_id": owner_user_id, **payload},
+        )
+        resp.raise_for_status()
+        enriched = await self._enrich_supabase_hospitals(owner_user_id, [resp.json()[0]])
+        return enriched[0]
+
+    async def list_hospital_locations(self, owner_user_id: str) -> list[dict[str, Any]]:
+        resp = await self._request(
+            "GET",
+            self._rest("hospital_locations"),
+            params={"user_id": f"eq.{owner_user_id}", "order": "created_at.desc"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        return await self._enrich_supabase_hospitals(owner_user_id, rows)
+
+    async def get_hospital_location(self, owner_user_id: str, location_id: str) -> dict[str, Any] | None:
+        resp = await self._request(
+            "GET",
+            self._rest("hospital_locations"),
+            params={"id": f"eq.{location_id}", "user_id": f"eq.{owner_user_id}"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return None
+        enriched = await self._enrich_supabase_hospitals(owner_user_id, [rows[0]])
+        return enriched[0]
+
+    async def update_hospital_location(
+        self, owner_user_id: str, location_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        resp = await self._request(
+            "PATCH",
+            self._rest("hospital_locations"),
+            params={"id": f"eq.{location_id}", "user_id": f"eq.{owner_user_id}"},
+            extra_headers={"Prefer": "return=representation"},
+            json_body={**payload, "updated_at": _iso(_utc_now())},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        if not rows:
+            return None
+        enriched = await self._enrich_supabase_hospitals(owner_user_id, [rows[0]])
+        return enriched[0]
+
+    async def update_hospital_geofence_state(
+        self, owner_user_id: str, location_id: str, patch: dict[str, Any]
+    ) -> None:
+        await self._request(
+            "PATCH",
+            self._rest("hospital_locations"),
+            params={"id": f"eq.{location_id}", "user_id": f"eq.{owner_user_id}"},
+            json_body={**patch, "updated_at": _iso(_utc_now())},
+        )
+
+    async def delete_hospital_location(self, owner_user_id: str, location_id: str) -> bool:
+        resp = await self._request(
+            "DELETE",
+            self._rest("hospital_locations"),
+            params={"id": f"eq.{location_id}", "user_id": f"eq.{owner_user_id}"},
+            extra_headers={"Prefer": "return=representation"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        return len(rows) > 0
+
+    async def get_location_settings(self, owner_user_id: str) -> dict[str, Any]:
+        resp = await self._request(
+            "GET",
+            self._rest("location_reminder_settings"),
+            params={"user_id": f"eq.{owner_user_id}"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        row = rows[0] if rows else {
+            "user_id": owner_user_id,
+            "location_reminders_enabled": False,
+            "consent_granted_at": None,
+            "consent_revoked_at": None,
+            "cooldown_minutes": 180,
+            "notify_on_arrival": True,
+            "notify_doctor_brief": True,
+            "notify_upcoming_appointment": True,
+        }
+        subs = await self.list_active_push_subscriptions(owner_user_id)
+        return {**row, "has_active_push_subscription": len(subs) > 0}
+
+    async def upsert_location_settings(self, owner_user_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        cur = await self.get_location_settings(owner_user_id)
+        cur.pop("has_active_push_subscription", None)
+        body = {**cur, **patch, "user_id": owner_user_id, "updated_at": _iso(_utc_now())}
+        await self._request(
+            "POST",
+            self._rest("location_reminder_settings"),
+            extra_headers={"Prefer": "resolution=merge-duplicates"},
+            json_body=body,
+        )
+        return await self.get_location_settings(owner_user_id)
+
+    async def upsert_push_subscription(
+        self, owner_user_id: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        resp = await self._request(
+            "POST",
+            self._rest("push_subscriptions"),
+            extra_headers={"Prefer": "resolution=merge-duplicates,return=representation"},
+            json_body={"user_id": owner_user_id, "active": True, "updated_at": _iso(_utc_now()), **payload},
+        )
+        if resp.status_code == 409:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Subscription endpoint cannot be reassigned across accounts.",
+            )
+        resp.raise_for_status()
+        return resp.json()[0]
+
+    async def deactivate_push_subscription(self, owner_user_id: str, endpoint: str) -> bool:
+        resp = await self._request(
+            "PATCH",
+            self._rest("push_subscriptions"),
+            params={"user_id": f"eq.{owner_user_id}", "endpoint": f"eq.{endpoint}"},
+            extra_headers={"Prefer": "return=representation"},
+            json_body={"active": False, "updated_at": _iso(_utc_now())},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        return len(rows) > 0
+
+    async def list_active_push_subscriptions(self, owner_user_id: str) -> list[dict[str, Any]]:
+        resp = await self._request(
+            "GET",
+            self._rest("push_subscriptions"),
+            params={"user_id": f"eq.{owner_user_id}", "active": "eq.true"},
+        )
+        return resp.json() if resp.status_code == 200 else []
+
+    async def create_location_event(self, owner_user_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        resp = await self._request(
+            "POST",
+            self._rest("location_notification_events"),
+            extra_headers={"Prefer": "return=representation"},
+            json_body={"user_id": owner_user_id, **payload},
+        )
+        resp.raise_for_status()
+        row = resp.json()[0]
+        hosp = await self.get_hospital_location(owner_user_id, payload["hospital_location_id"])
+        return {**row, "hospital_name": hosp["hospital_name"] if hosp else None}
+
+    async def list_location_events(
+        self, owner_user_id: str, limit: int, offset: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        resp = await self._request(
+            "GET",
+            self._rest("location_notification_events"),
+            params={
+                "user_id": f"eq.{owner_user_id}",
+                "order": "created_at.desc",
+                "limit": str(limit),
+                "offset": str(offset),
+            },
+            extra_headers={"Prefer": "count=exact"},
+        )
+        rows = resp.json() if resp.status_code == 200 else []
+        total = int(resp.headers.get("Content-Range", "0/0").split("/")[-1])
+        hospitals = {h["id"]: h["hospital_name"] for h in await self.list_hospital_locations(owner_user_id)}
+        return [{**r, "hospital_name": hospitals.get(r["hospital_location_id"])} for r in rows], total
+
+    async def has_approved_doctor_brief(self, owner_user_id: str) -> bool:
+        resp = await self._request(
+            "GET",
+            self._rest("doctor_briefs"),
+            params={"user_id": f"eq.{owner_user_id}", "status": "eq.approved", "select": "id", "limit": "1"},
+        )
+        return bool(resp.status_code == 200 and resp.json())

@@ -56,6 +56,10 @@ class DataExportResponse(BaseModel):
     alerts: list[dict[str, Any]]
     share_links: list[dict[str, Any]]
     symptom_logs: list[dict[str, Any]] = Field(default_factory=list)
+    doctor_briefs: list[dict[str, Any]] = Field(default_factory=list)
+    hospital_locations: list[dict[str, Any]] = Field(default_factory=list)
+    location_reminder_settings: dict[str, Any] | None = None
+    location_notification_events: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class AccountDeleteRequest(BaseModel):

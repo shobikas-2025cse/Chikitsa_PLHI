@@ -12,14 +12,16 @@ from backend.services.store import DataStore, InMemoryStore, SupabaseStore
 
 
 @lru_cache
-def _cached_test_store() -> InMemoryStore:
+def _cached_memory_store() -> InMemoryStore:
     return InMemoryStore()
 
 
 def get_store(settings: Settings = Depends(get_settings)) -> DataStore:
-    """Return SupabaseStore in normal environments and InMemoryStore only in test mode."""
-    if settings.app_env == "test":
-        return _cached_test_store()
+    """Return SupabaseStore in staging/production/configured dev, and InMemoryStore in test or unconfigured local dev."""
+    if settings.app_env == "test" or (
+        settings.app_env == "development" and not settings.supabase_url.strip()
+    ):
+        return _cached_memory_store()
     return SupabaseStore(settings)
 
 

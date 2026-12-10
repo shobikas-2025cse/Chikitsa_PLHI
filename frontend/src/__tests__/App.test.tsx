@@ -10,6 +10,7 @@ describe('Chikitsa legal, consent, and accessibility UI', () => {
     expect(screen.getByRole('note', { name: /medical disclaimer/i })).toHaveTextContent(
       /does not diagnose, prescribe, or replace professional medical advice/i,
     );
+    expect(screen.queryByRole('button', { name: /symptoms/i })).not.toBeInTheDocument();
 
     const fileInput = screen.getByLabelText(/select file or capture with camera/i);
     expect(fileInput).toHaveAttribute('accept', 'image/jpeg,image/png,application/pdf');

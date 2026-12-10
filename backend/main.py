@@ -11,7 +11,16 @@ from fastapi.responses import JSONResponse
 
 from backend.config import Settings, get_settings
 from backend.logging_config import configure_logging, configure_sentry
-from backend.routes import documents, health, privacy, shares, symptoms
+from backend.routes import (
+    auth,
+    doctor_briefs,
+    documents,
+    health,
+    hospital_locations,
+    privacy,
+    shares,
+    symptoms,
+)
 from backend.schemas.common import ErrorResponse
 from backend.security import SecurityHeadersMiddleware
 from backend.services.store import StoreUnavailableError
@@ -102,10 +111,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     app.include_router(health.router)
+    app.include_router(auth.router)
     app.include_router(documents.router)
     app.include_router(shares.router)
     app.include_router(privacy.router)
     app.include_router(symptoms.router)
+    app.include_router(doctor_briefs.router)
+    app.include_router(hospital_locations.hospitals_router)
+    app.include_router(hospital_locations.settings_router)
+    app.include_router(hospital_locations.notifications_router)
+    app.include_router(hospital_locations.events_router)
     return app
 
 

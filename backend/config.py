@@ -37,11 +37,22 @@ class Settings(BaseSettings):
     rate_limit_auth_per_minute: int = Field(default=10, ge=1, le=200)
     rate_limit_api_per_minute: int = Field(default=60, ge=5, le=2000)
     rate_limit_symptoms_write_per_minute: int = Field(default=30, ge=1, le=500)
+    rate_limit_brief_generate_per_minute: int = Field(default=5, ge=1, le=60)
+    rate_limit_location_events_per_minute: int = Field(default=60, ge=5, le=600)
     daily_ai_quota_per_user: int = Field(default=20, ge=1, le=500)
 
     default_timezone: str = "Asia/Kolkata"
     emergency_helpline_number: str = "112"
     symptoms_ai_organise_enabled: bool = False
+
+    vapid_public_key: str = ""
+    vapid_private_key: str = ""
+    vapid_subject: str = "mailto:support@chikitsa.in"
+    geofence_max_accuracy_meters: float = Field(default=150.0, ge=10.0, le=1000.0)
+    geofence_max_position_age_seconds: int = Field(default=120, ge=10, le=600)
+    geofence_default_cooldown_minutes: int = Field(default=180, ge=15, le=1440)
+    overpass_api_url: str = "https://overpass-api.de/api/interpreter"
+    overpass_cache_ttl_seconds: int = Field(default=60, ge=10, le=600)
 
     sentry_dsn: str = ""
     sentry_traces_sample_rate: float = Field(default=0.05, ge=0.0, le=1.0)
