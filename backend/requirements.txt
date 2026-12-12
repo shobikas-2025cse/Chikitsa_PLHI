@@ -1,5 +1,14 @@
-﻿fastapi>=0.115,<1.0
+fastapi>=0.115,<1.0
 uvicorn[standard]>=0.34,<1.0
 supabase>=2.34,<3.0
 pydantic-settings>=2.7,<3.0
 google-genai>=3.8,<4.0
+pymupdf>=1.24,<3.0
+python-multipart>=0.0.20,<1.0
+paddleocr>=3.5,<4.0
+paddlepaddle>=3.0,<4.0
+numpy>=1.26,<3.0
+pytest>=8.0,<10.0
+httpx>=0.26,<0.29
+httpx2>=2.18,<3.0
+httpcore2>=2.18,<3.0

@@ -6,6 +6,7 @@ from backend.routes.trends import router as trends_router
 from backend.routes.assistant import router as assistant_router
 from backend.routes.comparison import router as comparison_router
 from backend.routes.dashboard import router as dashboard_router
+from backend.routes.documents import router as documents_router
 
 api_router = APIRouter()
 api_router.include_router(health_router)
@@ -14,3 +15,4 @@ api_router.include_router(trends_router)
 api_router.include_router(assistant_router)
 api_router.include_router(comparison_router)
 api_router.include_router(dashboard_router)
+api_router.include_router(documents_router)
