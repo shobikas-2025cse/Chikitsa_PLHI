@@ -1,4 +1,5 @@
 import re
+import logging
 from typing import Any
 from uuid import UUID
 
@@ -7,6 +8,7 @@ from fastapi import HTTPException
 SESSION_FIELDS = "id, user_id, created_at, updated_at"
 MESSAGE_FIELDS = "id, session_id, role, content, sources, created_at"
 MAX_CONTEXT_MESSAGES = 20
+logger = logging.getLogger(__name__)
 _LABELLED_SECRET = re.compile(
     # Require an explicit credential label and a value that has secret-like
     # structure. This avoids rewriting ordinary explanations such as
@@ -55,6 +57,7 @@ class ChatHistoryService:
                 raise RuntimeError("Session insert returned no row")
             return session
         except Exception as exc:
+            logger.warning("copilot_failure category=session_create status=502")
             raise HTTPException(status_code=502, detail="Unable to create chat session") from exc
 
     @staticmethod
@@ -71,6 +74,7 @@ class ChatHistoryService:
                 .execute()
             )
         except Exception as exc:
+            logger.warning("copilot_failure category=session_lookup status=502")
             raise HTTPException(status_code=502, detail="Unable to retrieve chat session") from exc
         rows = _rows(response.data)
         if not rows:
@@ -160,6 +164,7 @@ class ChatHistoryService:
             )
             messages = _rows(response.data)
         except Exception as exc:
+            logger.warning("copilot_failure category=history_retrieval status=502")
             raise HTTPException(status_code=502, detail="Unable to retrieve chat context") from exc
 
         context = []
@@ -215,4 +220,5 @@ class ChatHistoryService:
         except Exception as exc:
             if getattr(exc, "code", None) == "P0002":
                 raise HTTPException(status_code=404, detail="Chat session not found") from exc
+            logger.warning("copilot_failure category=history_persistence status=503")
             raise HTTPException(status_code=503, detail="Unable to save chat response") from exc

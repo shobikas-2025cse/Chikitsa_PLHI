@@ -10,6 +10,8 @@ import {
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
 import { ReportComparisonFeature } from '../components/ReportComparisonFeature';
+import { PrescriptionComparisonFeature } from '../components/PrescriptionComparisonFeature';
+import { fetchConfirmedPrescriptions } from '../services/prescriptionComparison';
 import {
   extractApiErrorMessage,
   fetchVerifiedTimelineReports,
@@ -22,6 +24,10 @@ export function HealthComparisonPage() {
   const reportsQuery = useQuery({
     queryKey: ['health-intelligence', 'verified-timeline-reports'],
     queryFn: fetchVerifiedTimelineReports,
+  });
+  const prescriptionsQuery = useQuery({
+    queryKey: ['health-intelligence', 'confirmed-prescriptions'],
+    queryFn: fetchConfirmedPrescriptions,
   });
 
   return (
@@ -64,6 +70,13 @@ export function HealthComparisonPage() {
         />
       ) : (
         <ReportComparisonFeature reports={reportsQuery.data} />
+      )}
+      {prescriptionsQuery.isLoading ? (
+        <p role="status" className="text-sm text-[#78847E]">Loading confirmed prescriptions…</p>
+      ) : prescriptionsQuery.isError ? (
+        <p role="alert" className="text-sm text-red-700">Could not load confirmed prescriptions for comparison.</p>
+      ) : (
+        <PrescriptionComparisonFeature prescriptions={prescriptionsQuery.data ?? []} />
       )}
     </div>
   );

@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from backend.dependencies.auth import get_authenticated_user, get_current_user_supabase_client
 from backend.main import app
-from test_health_apis import FakeSupabase, USER_ID
+from backend.tests.test_health_apis import FakeSupabase, USER_ID
 
 
 class DashboardEndpointTests(unittest.TestCase):

@@ -12,7 +12,7 @@ class Settings(BaseSettings):
     supabase_url: str
     supabase_anon_key: str
     gemini_api_key: SecretStr | None = Field(default=None, repr=False)
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: float = Field(default=30.0, gt=0)
     app_environment: Literal["development", "production"] = "development"
     cors_allowed_origins: str

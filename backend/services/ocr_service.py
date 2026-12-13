@@ -23,6 +23,7 @@ def _get_ocr_engine() -> Any:
         use_doc_unwarping=False,
         use_textline_orientation=False,
         engine="paddle",
+        enable_mkldnn=False,
     )
 
 

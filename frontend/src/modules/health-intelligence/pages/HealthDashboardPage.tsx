@@ -6,6 +6,7 @@ import {
   CalendarDays,
   CheckCircle2,
   FileText,
+  FileUp,
   GitCompareArrows,
   LineChart,
 } from 'lucide-react';
@@ -45,6 +46,13 @@ export function HealthDashboardPage() {
         subtitle="Overview of your verified health records, source documents, and status breakdown."
         actions={
           <>
+            <Link
+              to="/health/documents/new"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#3F806F] px-3.5 py-2 text-sm font-medium text-white hover:bg-[#356c5e]"
+            >
+              <FileUp className="h-4 w-4" aria-hidden="true" />
+              Upload Medical PDF
+            </Link>
             <Link
               to="/health/timeline"
               className="inline-flex items-center gap-2 rounded-lg border border-[#E5E9E5] bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#283A35] hover:bg-[#E5EEE7]"

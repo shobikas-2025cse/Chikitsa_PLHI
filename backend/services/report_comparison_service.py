@@ -1,6 +1,7 @@
 import math
 import re
 import unicodedata
+from datetime import date
 from typing import Any
 from uuid import UUID
 
@@ -9,6 +10,16 @@ from fastapi import HTTPException
 from backend.services.health_timeline_service import ID_BATCH_SIZE, _chunks, _fetch_all_pages
 
 _NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$", re.IGNORECASE)
+_TEST_ALIASES = {
+    "hb": "hemoglobin",
+    "haemoglobin": "hemoglobin",
+    "rbc": "red blood cell count",
+    "red blood cells": "red blood cell count",
+    "red blood cell": "red blood cell count",
+    "wbc": "white blood cell count",
+    "white blood cells": "white blood cell count",
+    "white blood cell": "white blood cell count",
+}
 
 
 def _test_key(value: Any) -> str:
@@ -16,7 +27,17 @@ def _test_key(value: Any) -> str:
         return ""
     normalized = unicodedata.normalize("NFKD", value)
     normalized = "".join(char for char in normalized if not unicodedata.combining(char))
-    return " ".join(re.findall(r"[\w]+", normalized.casefold(), flags=re.UNICODE))
+    key = " ".join(re.findall(r"[\w]+", normalized.casefold(), flags=re.UNICODE))
+    return _TEST_ALIASES.get(key, key)
+
+
+def _report_date(value: Any) -> date | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return date.fromisoformat(value.strip())
+    except ValueError:
+        return None
 
 
 def _unit_key(value: Any) -> str | None:
@@ -91,10 +112,17 @@ class ReportComparisonService:
             raise HTTPException(status_code=404, detail="Document not found")
         previous_document = document_by_id[str(previous_document_id)]
         latest_document = document_by_id[str(latest_document_id)]
+        if previous_document.get("profile_id") != latest_document.get("profile_id"):
+            raise HTTPException(status_code=422, detail="Both documents must belong to the same health profile")
+        supported_lab_types = {"lab", "lab_report"}
+        if any(str(doc.get("document_type") or "").strip().casefold() not in supported_lab_types
+               for doc in (previous_document, latest_document)):
+            raise HTTPException(status_code=422, detail="Only laboratory reports can be compared")
         previous_date, latest_date = previous_document.get("report_date"), latest_document.get("report_date")
-        if not previous_date or not latest_date:
+        parsed_previous_date, parsed_latest_date = _report_date(previous_date), _report_date(latest_date)
+        if parsed_previous_date is None or parsed_latest_date is None:
             raise HTTPException(status_code=422, detail="Both documents need report dates to compare")
-        if str(previous_date) > str(latest_date):
+        if parsed_previous_date > parsed_latest_date:
             raise HTTPException(status_code=422, detail="Previous document must not be newer than latest document")
 
         try:
@@ -107,10 +135,13 @@ class ReportComparisonService:
         except Exception as exc:
             raise HTTPException(status_code=502, detail="Unable to retrieve comparison records") from exc
 
+        document_ids = {str(previous_document_id), str(latest_document_id)}
         previous_records: dict[str, list[dict[str, Any]]] = {}
         latest_records: dict[str, list[dict[str, Any]]] = {}
         for record in records:
             if record.get("verified") is not True:
+                continue
+            if str(record.get("document_id")) not in document_ids:
                 continue
             key = _test_key(record.get("test_name"))
             if not key:
@@ -136,17 +167,45 @@ class ReportComparisonService:
             else:
                 before_value, after_value = _number(before[0].get("value")), _number(after[0].get("value"))
                 if before_value is not None and after_value is not None:
-                    difference = after_value - before_value
+                    difference = float(f"{after_value - before_value:.12g}")
                     if before_value != 0:
                         percentage_change = (difference / abs(before_value)) * 100
 
+            previous_value = before[0] if len(before) == 1 else None
+            latest_value = after[0] if len(after) == 1 else None
+            warnings = []
+            if kind == "unit_mismatch":
+                warnings.append("Units differ; no numeric comparison was performed.")
+            elif kind == "ambiguous":
+                warnings.append("Multiple results matched this test name; values were not compared.")
+            elif kind in {"previous_only", "latest_only"}:
+                warnings.append("This test is present in only one selected report.")
+            elif kind == "matched" and (previous_value is None or latest_value is None
+                                          or _number(previous_value.get("value")) is None
+                                          or _number(latest_value.get("value")) is None):
+                warnings.append("A numeric value is missing or invalid; no change was calculated.")
             comparisons.append({
                 "test_name": test_name,
                 "kind": kind,
                 "previous": [ReportComparisonService._record_value(record) for record in before],
                 "latest": [ReportComparisonService._record_value(record) for record in after],
+                "previous_report_date": previous_document.get("report_date"),
+                "latest_report_date": latest_document.get("report_date"),
+                "previous_document_id": str(previous_document_id),
+                "latest_document_id": str(latest_document_id),
+                "present_in_both": bool(before and after),
                 "difference": difference,
                 "percentage_change": percentage_change,
+                "warnings": warnings,
+                "explanation": (
+                    f"{test_name} changed from {_number(previous_value['value'])} {previous_value.get('unit') or ''} "
+                    f"on {previous_document.get('report_date')} to {_number(latest_value['value'])} "
+                    f"{latest_value.get('unit') or ''} on {latest_document.get('report_date')}. "
+                    + ("The value is unchanged." if difference == 0 else
+                       f"This is an {'increase' if difference > 0 else 'decrease'} of {abs(difference)} "
+                       f"{latest_value.get('unit') or ''}.")
+                ) if kind == "matched" and previous_value is not None and latest_value is not None
+                    and difference is not None else None,
             })
 
         comparisons.sort(key=lambda row: str(row["test_name"]).casefold())

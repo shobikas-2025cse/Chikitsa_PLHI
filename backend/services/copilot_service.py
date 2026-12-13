@@ -1,14 +1,45 @@
 import json
+import logging
 import re
+import time
 from typing import Any, Callable
 
 from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from backend.config import get_settings
-from backend.services.health_timeline_service import HealthTimelineService
+from backend.services.health_timeline_service import (
+    ID_BATCH_SIZE, HealthTimelineService, _chunks, _fetch_all_pages,
+)
 
-GEMINI_MODEL = "gemini-3.8-flash"
 MAX_CONTEXT_RECORDS = 100
+MAX_OUTPUT_TOKENS = 2048
+_SAFE_FINISH_REASONS = {
+    "STOP",
+    "MAX_TOKENS",
+    "SAFETY",
+    "RECITATION",
+    "LANGUAGE",
+    "OTHER",
+    "BLOCKLIST",
+    "PROHIBITED_CONTENT",
+    "SPII",
+    "MALFORMED_FUNCTION_CALL",
+    "IMAGE_SAFETY",
+    "IMAGE_PROHIBITED_CONTENT",
+    "IMAGE_OTHER",
+    "NO_IMAGE",
+    "IMAGE_RECITATION",
+    "UNEXPECTED_TOOL_CALL",
+    "TOO_MANY_TOOL_CALLS",
+    "MISSING_THOUGHT_SIGNATURE",
+    "MALFORMED_RESPONSE",
+    "ESCALATION",
+    "PUP_LIMITED_DISABLED",
+    "CONTINUATION",
+    "MODEL_ARMOR",
+    "FINISH_REASON_UNSPECIFIED",
+}
 INSUFFICIENT_INFORMATION = (
     "I don’t have sufficient verified health record information to answer that question. "
     "You can ask about a specific test or discuss your records with a qualified healthcare professional."
@@ -45,6 +76,54 @@ Clearly distinguish recorded facts from general explanations. Keep the answer co
 Return only a JSON object with exactly these fields: {"answer": string, "sufficient_information": boolean, "source_record_ids": string[]}. Include IDs only for records that support the answer. If the answer is not supported by the evidence, set sufficient_information to false.
 """.strip()
 
+logger = logging.getLogger(__name__)
+PROVIDER_RETRY_DELAY_SECONDS = 0.2
+_SAFE_PROVIDER_STATUSES = {
+    "DEADLINE_EXCEEDED",
+    "UNAUTHENTICATED",
+    "PERMISSION_DENIED",
+    "RESOURCE_EXHAUSTED",
+    "NOT_FOUND",
+    "INVALID_ARGUMENT",
+    "FAILED_PRECONDITION",
+    "OUT_OF_RANGE",
+    "INTERNAL",
+    "UNAVAILABLE",
+    "UNKNOWN",
+}
+_SAFE_INVALID_FIELDS = {
+    "model",
+    "contents",
+    "system_instruction",
+    "response_mime_type",
+    "response_json_schema",
+    "response_schema",
+    "temperature",
+    "max_output_tokens",
+}
+
+
+class GeminiAnswerPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    answer: str = Field(min_length=1)
+    sufficient_information: bool
+    source_record_ids: list[str]
+
+    @field_validator("answer")
+    @classmethod
+    def answer_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("answer must not be blank")
+        return cleaned
+
+
+class ResponseValidationFailure(Exception):
+    def __init__(self, category: str):
+        self.category = category
+        super().__init__(category)
+
 
 class CopilotService:
     """Ground Gemini answers in verified records fetched under the user's JWT."""
@@ -70,10 +149,80 @@ class CopilotService:
             )
 
         # Reuse the existing explicit profile -> document -> verified record scoping.
-        records, _ = HealthTimelineService.get_verified_records(
-            supabase, user_id, limit=MAX_CONTEXT_RECORDS, offset=0
-        )
+        try:
+            records, _ = HealthTimelineService.get_verified_records(
+                supabase, user_id, limit=MAX_CONTEXT_RECORDS, offset=0
+            )
+        except HTTPException as exc:
+            logger.warning("copilot_failure category=record_retrieval status=%s", exc.status_code)
+            raise
         records = [record for record in records if record.get("verified") is True]
+        try:
+            profile_rows = _fetch_all_pages(
+                lambda: supabase.table("health_profiles")
+                .select("id", count="exact").eq("user_id", user_id)
+            )
+            profile_ids = list(dict.fromkeys(
+                row["id"] for row in profile_rows if row.get("id")
+            ))
+            confirmed_prescriptions: list[dict[str, Any]] = []
+            for profile_batch in _chunks(profile_ids, ID_BATCH_SIZE):
+                confirmed_prescriptions.extend(_fetch_all_pages(
+                    lambda profile_batch=profile_batch: (
+                        supabase.table("medical_documents")
+                        .select("id, profile_id, file_name, report_date, document_type, extraction_status, extracted_data", count="exact")
+                        .in_("profile_id", profile_batch)
+                        .eq("document_type", "prescription")
+                        .eq("extraction_status", "confirmed")
+                    )
+                ))
+            confirmed_prescriptions = [
+                document for document in confirmed_prescriptions
+                if isinstance(document.get("extracted_data"), dict)
+                and document["extracted_data"].get("verification_status") == "confirmed"
+            ]
+            prescription_document_by_id = {
+                str(document.get("id")): document for document in confirmed_prescriptions
+                if document.get("id")
+            }
+            prescription_ids = list(prescription_document_by_id)
+            prescription_items: list[dict[str, Any]] = []
+            for item_batch in _chunks(prescription_ids, ID_BATCH_SIZE):
+                prescription_items.extend(_fetch_all_pages(
+                    lambda item_batch=item_batch: (
+                        supabase.table("prescription_items")
+                        .select("id, document_id, medicine_name, dosage, frequency, duration, instructions, verified", count="exact")
+                        .in_("document_id", item_batch)
+                        .eq("verified", True)
+                    )
+                ))
+            # Personal prescription facts come from verified rows only; the
+            # extraction JSON remains pending/untrusted evidence.
+            for item in prescription_items:
+                document = prescription_document_by_id.get(str(item.get("document_id")))
+                if (document is None or item.get("verified") is not True
+                        or not isinstance(item.get("medicine_name"), str)
+                        or not item["medicine_name"].strip()):
+                    continue
+                records.append({
+                    "id": f"prescription_item:{item.get('id')}",
+                    "test_name": item["medicine_name"].strip(),
+                    "value": " ".join(str(item.get(key) or "") for key in (
+                        "dosage", "frequency", "duration", "instructions"
+                    )).strip(),
+                    "unit": None,
+                    "reference_range": {"min": None, "max": None},
+                    "status": None,
+                    "verified": True,
+                    "report_date": document.get("report_date"),
+                    "source_document": {
+                        "id": document.get("id"), "document_type": "prescription",
+                        "file_name": document.get("file_name"), "extraction_status": "confirmed",
+                    },
+                })
+        except Exception as exc:
+            logger.warning("copilot_failure category=prescription_retrieval")
+            raise HTTPException(status_code=502, detail="Unable to retrieve confirmed prescription history") from exc
         if not records:
             return {
                 "answer": INSUFFICIENT_INFORMATION,
@@ -121,30 +270,43 @@ class CopilotService:
             "Verified record evidence JSON:\n"
             f"{json.dumps(context_records, ensure_ascii=False, default=str)}"
         )
+        stage = "client_initialization"
         try:
             client = self._create_client(api_key)
-            response = client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config={
-                    "system_instruction": SYSTEM_INSTRUCTION,
-                    "response_mime_type": "application/json",
-                    "temperature": 0.2,
-                    "max_output_tokens": 700,
-                },
-            )
-            answer_payload = self._parse_response(getattr(response, "text", None))
-            answer = answer_payload.get("answer")
-            sufficient = answer_payload.get("sufficient_information")
-            source_ids = answer_payload.get("source_record_ids")
-            if not isinstance(answer, str) or not answer.strip() or not isinstance(sufficient, bool):
-                raise ValueError("Gemini response did not match the expected answer format")
-            if not isinstance(source_ids, list) or any(not isinstance(item, str) for item in source_ids):
-                raise ValueError("Gemini response did not include valid source record IDs")
+            stage = "provider_request"
+            for attempt in range(2):
+                try:
+                    response = client.models.generate_content(
+                        model=settings.gemini_model,
+                        contents=prompt,
+                        config={
+                            "system_instruction": SYSTEM_INSTRUCTION,
+                            "response_mime_type": "application/json",
+                            "response_json_schema": GeminiAnswerPayload.model_json_schema(),
+                            "temperature": 0.2,
+                            "max_output_tokens": MAX_OUTPUT_TOKENS,
+                        },
+                    )
+                    break
+                except Exception as provider_error:
+                    provider_status = self._provider_status_code(provider_error)
+                    if provider_status != 503 or attempt == 1:
+                        raise
+                    logger.warning(
+                        "copilot_failure category=provider stage=provider_request status=503 retry=1"
+                    )
+                    time.sleep(PROVIDER_RETRY_DELAY_SECONDS)
+            stage = "response_validation"
+            answer_payload, response_format = self._parse_response(response)
+            if response_format != "plain_json":
+                logger.info("copilot_response_format category=%s", response_format)
+            answer = answer_payload.answer
+            sufficient = answer_payload.sufficient_information
+            source_ids = answer_payload.source_record_ids
 
             records_by_id = {str(record.get("id")): record for record in records}
             if any(source_id not in records_by_id for source_id in source_ids):
-                raise ValueError("Gemini response referenced a record outside the supplied evidence")
+                raise ResponseValidationFailure("schema_validation")
             if not sufficient or not source_ids:
                 return {
                     "answer": INSUFFICIENT_INFORMATION,
@@ -182,12 +344,145 @@ class CopilotService:
             }
         except HTTPException:
             raise
-        except Exception as exc:
-            # Do not replace model/provider errors with a made-up health answer.
+        except ResponseValidationFailure as exc:
+            if exc.category == "truncated_json":
+                finish_reason, candidate_token_count, truncation_category = (
+                    self._truncation_diagnostics(response)
+                )
+                logger.warning(
+                    "copilot_failure category=response_validation reason=truncated_json "
+                    "status=0 finish_reason=%s candidate_token_count=%s "
+                    "output_token_limit=%s truncation_category=%s",
+                    finish_reason,
+                    candidate_token_count,
+                    MAX_OUTPUT_TOKENS,
+                    truncation_category,
+                )
+            else:
+                logger.warning(
+                    "copilot_failure category=response_validation reason=%s status=0",
+                    exc.category,
+                )
             raise HTTPException(
                 status_code=503,
                 detail="The health copilot is temporarily unavailable. Please try again.",
             ) from exc
+        except Exception as exc:
+            if stage in {"client_initialization", "provider_request"}:
+                status_code, sdk_status, error_category, invalid_field = (
+                    self._provider_error_diagnostics(exc)
+                )
+                logger.warning(
+                    "copilot_failure category=provider stage=%s status=%s "
+                    "sdk_status=%s error_category=%s invalid_field=%s",
+                    stage,
+                    status_code,
+                    sdk_status,
+                    error_category,
+                    invalid_field,
+                )
+            else:
+                logger.warning(
+                    "copilot_failure category=response_validation stage=%s "
+                    "reason=unexpected status=0",
+                    stage,
+                )
+            raise HTTPException(
+                status_code=503,
+                detail="The health copilot is temporarily unavailable. Please try again.",
+            ) from exc
+
+    @staticmethod
+    def _provider_status_code(error: Exception) -> int:
+        """Return a numeric upstream status without exposing provider error text."""
+        status_code = getattr(error, "status_code", None)
+        if not isinstance(status_code, int):
+            status_code = getattr(error, "code", None)
+        return status_code if isinstance(status_code, int) else 0
+
+    @staticmethod
+    def _provider_error_diagnostics(error: Exception) -> tuple[int, str, str, str]:
+        """Extract bounded SDK metadata; never emit provider messages or details."""
+        status_code = CopilotService._provider_status_code(error)
+        raw_status = getattr(error, "status", None)
+        sdk_status = raw_status.upper() if isinstance(raw_status, str) else ""
+        if sdk_status not in _SAFE_PROVIDER_STATUSES:
+            sdk_status = "UNKNOWN"
+
+        if status_code in {408, 504} or sdk_status == "DEADLINE_EXCEEDED":
+            category = "timeout"
+        elif status_code in {401, 403} or sdk_status in {
+            "UNAUTHENTICATED", "PERMISSION_DENIED"
+        }:
+            category = "authentication_authorization"
+        elif status_code == 429 or sdk_status == "RESOURCE_EXHAUSTED":
+            category = "quota_rate_limit"
+        elif status_code == 404 or sdk_status == "NOT_FOUND":
+            category = "model_or_resource_rejection"
+        elif status_code in {400, 413, 422} or sdk_status in {
+            "INVALID_ARGUMENT", "FAILED_PRECONDITION", "OUT_OF_RANGE"
+        }:
+            category = "model_request_rejection"
+        elif (100 <= status_code <= 599 and status_code >= 500) or sdk_status in {
+            "INTERNAL", "UNAVAILABLE"
+        }:
+            category = "provider_server"
+        else:
+            category = "unknown"
+
+        invalid_field = "none"
+        details = getattr(error, "details", None)
+        error_body = details.get("error") if isinstance(details, dict) else None
+        error_details = error_body.get("details", []) if isinstance(error_body, dict) else []
+        if isinstance(error_details, list):
+            for item in error_details:
+                if not isinstance(item, dict):
+                    continue
+                violations = item.get("fieldViolations", [])
+                if not isinstance(violations, list):
+                    continue
+                for violation in violations:
+                    if not isinstance(violation, dict):
+                        continue
+                    field_path = violation.get("field")
+                    if not isinstance(field_path, str):
+                        continue
+                    normalized = re.sub(r"[^a-z]", "", field_path.lower())
+                    for field_name in _SAFE_INVALID_FIELDS:
+                        if re.sub(r"[^a-z]", "", field_name) in normalized:
+                            invalid_field = field_name
+                            break
+                    if invalid_field != "none":
+                        break
+                if invalid_field != "none":
+                    break
+
+        return status_code, sdk_status, category, invalid_field
+
+    @staticmethod
+    def _truncation_diagnostics(response: Any) -> tuple[str, str, str]:
+        """Return only safe finish/token metadata for a failed JSON parse."""
+        candidates = CopilotService._response_field(response, "candidates")
+        candidate = candidates[0] if isinstance(candidates, (list, tuple)) and candidates else None
+        raw_reason = CopilotService._response_field(candidate, "finish_reason")
+        raw_reason = getattr(raw_reason, "value", raw_reason)
+        finish_reason = raw_reason.upper() if isinstance(raw_reason, str) else "UNKNOWN"
+        if finish_reason not in _SAFE_FINISH_REASONS:
+            finish_reason = "UNKNOWN"
+
+        usage = CopilotService._response_field(response, "usage_metadata")
+        raw_token_count = CopilotService._response_field(usage, "candidates_token_count")
+        if raw_token_count is None:
+            raw_token_count = CopilotService._response_field(candidate, "token_count")
+        candidate_token_count = (
+            str(raw_token_count)
+            if type(raw_token_count) is int and raw_token_count >= 0
+            else "unknown"
+        )
+        truncation_category = (
+            "output_token_limit" if finish_reason == "MAX_TOKENS" else "response_parse"
+        )
+        return finish_reason, candidate_token_count, truncation_category
 
     def _create_client(self, api_key: str) -> Any:
         if self._gemini_client_factory is not None:
@@ -199,16 +494,125 @@ class CopilotService:
         return genai.Client(api_key=api_key)
 
     @staticmethod
-    def _parse_response(text: Any) -> dict[str, Any]:
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError("Gemini returned an empty response")
+    def _parse_response(response: Any) -> tuple[GeminiAnswerPayload, str]:
+        if response is None:
+            raise ResponseValidationFailure("empty_response")
+
+        candidates = CopilotService._response_field(response, "candidates")
+        if not isinstance(candidates, (list, tuple)) or not candidates:
+            raise ResponseValidationFailure("missing_candidate")
+
+        candidate = candidates[0]
+        content = CopilotService._response_field(candidate, "content")
+        parts = CopilotService._response_field(content, "parts") if content is not None else None
+        if not isinstance(parts, (list, tuple)) or not parts:
+            raise ResponseValidationFailure("missing_text")
+
+        text_parts = []
+        for part in parts:
+            part_text = CopilotService._response_field(part, "text")
+            is_thought = CopilotService._response_field(part, "thought") is True
+            if isinstance(part_text, str) and not is_thought:
+                text_parts.append(part_text)
+        text = "".join(text_parts)
+        if not text.strip():
+            raise ResponseValidationFailure("missing_text")
+
+        payload, response_format = CopilotService._decode_json_object(text.strip())
+        try:
+            return GeminiAnswerPayload.model_validate(payload), response_format
+        except ValidationError:
+            raise ResponseValidationFailure("schema_validation") from None
+
+    @staticmethod
+    def _decode_json_object(text: str) -> tuple[dict[str, Any], str]:
+        """Accept one JSON object, optionally fenced or surrounded by prose."""
+        decoder = json.JSONDecoder()
         cleaned = text.strip()
-        if cleaned.startswith("```"):
-            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE)
-        payload = json.loads(cleaned)
-        if not isinstance(payload, dict):
-            raise ValueError("Gemini response must be a JSON object")
-        return payload
+
+        fence = re.fullmatch(
+            r"```(?:json)?\s*([\s\S]*?)\s*```", cleaned, flags=re.IGNORECASE
+        )
+        if fence:
+            try:
+                payload = json.loads(fence.group(1).strip())
+            except json.JSONDecodeError:
+                if CopilotService._looks_truncated_json(fence.group(1)):
+                    raise ResponseValidationFailure("truncated_json") from None
+                raise ResponseValidationFailure("invalid_json") from None
+            if not isinstance(payload, dict):
+                raise ResponseValidationFailure("unexpected_shape")
+            return payload, "fenced_json"
+
+        try:
+            payload = json.loads(cleaned)
+        except json.JSONDecodeError:
+            payload = None
+        else:
+            if not isinstance(payload, dict):
+                raise ResponseValidationFailure("unexpected_shape")
+            return payload, "plain_json"
+
+        # Gemini can occasionally add a short preamble or closing sentence.
+        # Locate a single complete object without logging or retaining wrapper text.
+        matches: list[tuple[int, int, dict[str, Any]]] = []
+        search_from = 0
+        while True:
+            start = cleaned.find("{", search_from)
+            if start < 0:
+                break
+            try:
+                candidate, end = decoder.raw_decode(cleaned, start)
+            except json.JSONDecodeError:
+                search_from = start + 1
+                continue
+            if isinstance(candidate, dict):
+                matches.append((start, end, candidate))
+                search_from = end
+            else:
+                search_from = start + 1
+
+        if len(matches) > 1:
+            raise ResponseValidationFailure("unexpected_shape")
+        if matches:
+            start, end, payload = matches[0]
+            has_wrapper_text = bool(cleaned[:start].strip() or cleaned[end:].strip())
+            return payload, "extra_text" if has_wrapper_text else "plain_json"
+        if CopilotService._looks_truncated_json(cleaned):
+            raise ResponseValidationFailure("truncated_json")
+        raise ResponseValidationFailure("invalid_json")
+
+    @staticmethod
+    def _looks_truncated_json(text: str) -> bool:
+        """Detect unfinished JSON containers/strings without exposing their text."""
+        stack: list[str] = []
+        in_string = False
+        escaped = False
+        pairs = {"}": "{", "]": "["}
+        for char in text:
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char in "{[":
+                stack.append(char)
+            elif char in "}]":
+                if not stack or stack[-1] != pairs[char]:
+                    return False
+                stack.pop()
+        return in_string or bool(stack)
+
+    @staticmethod
+    def _response_field(value: Any, field: str) -> Any:
+        if isinstance(value, dict):
+            return value.get(field)
+        return getattr(value, field, None)
 
     @staticmethod
     def _answer_numbers_are_grounded(

@@ -4,6 +4,7 @@ import { HealthCopilotPage } from './pages/HealthCopilotPage';
 import { HealthDashboardPage } from './pages/HealthDashboardPage';
 import { HealthTimelinePage } from './pages/HealthTimelinePage';
 import { HealthTrendsPage } from './pages/HealthTrendsPage';
+import { DocumentIntakePage } from './pages/DocumentIntakePage';
 
 /**
  * Modular route definitions for Stages 7–8 (Longitudinal Health Memory & Personal Copilot).
@@ -13,6 +14,10 @@ export const healthIntelligenceRoutes: RouteObject[] = [
   {
     path: 'health',
     element: <HealthDashboardPage />,
+  },
+  {
+    path: 'health/documents/new',
+    element: <DocumentIntakePage />,
   },
   {
     path: 'health/timeline',

@@ -1,6 +1,8 @@
 from typing import Literal
+from datetime import date
+from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 DocumentType = Literal["prescription", "lab_report"]
 
@@ -150,9 +152,9 @@ class StructuredExtractionData(BaseModel):
         ...,
         description="'completed' or 'needs_review' when warnings/uncertain fields exist.",
     )
-    verification_status: Literal["pending_user_confirmation"] = Field(
+    verification_status: Literal["pending_user_confirmation", "confirmed", "rejected"] = Field(
         default="pending_user_confirmation",
-        description="Always unverified until explicitly confirmed by the user.",
+        description="Document-level verification state.",
     )
     total_pages: int = Field(..., ge=1, description="Total number of pages in the PDF.")
     ocr_required: bool = Field(
@@ -183,3 +185,60 @@ class StructuredExtractionResponse(BaseModel):
     success: bool = True
     message: str
     data: StructuredExtractionData
+
+
+class PersistedDocumentResponse(BaseModel):
+    success: bool = True
+    message: str
+    document_id: UUID
+    profile_id: UUID
+    storage_path: str
+    report_date: date | None = None
+    extraction_status: Literal["pending", "pending_confirmation"]
+    extraction: StructuredExtractionData | None = None
+
+
+class ConfirmedHealthRecordInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    test_name: str = Field(min_length=1, max_length=200)
+    value: float | None = None
+    unit: str | None = None
+    reference_min: float | None = None
+    reference_max: float | None = None
+    status: str | None = None
+
+
+class ConfirmDocumentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    records: list[ConfirmedHealthRecordInput] = Field(min_length=1, max_length=500)
+
+
+class ConfirmDocumentResponse(BaseModel):
+    success: bool = True
+    document_id: UUID
+    status: Literal["confirmed", "already_confirmed"]
+    records_inserted: int
+
+
+class SaveDocumentReportDateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    report_date: date
+
+
+class SaveDocumentReportDateResponse(BaseModel):
+    success: bool = True
+    document_id: UUID
+    report_date: date
+
+
+class PrescriptionConfirmationResponse(BaseModel):
+    success: bool = True
+    document_id: UUID
+    status: Literal["confirmed", "already_confirmed"]
+    items_inserted: int = Field(ge=0)
+
+
+class PrescriptionRejectionResponse(BaseModel):
+    success: bool = True
+    document_id: UUID
+    status: Literal["rejected", "already_rejected"]

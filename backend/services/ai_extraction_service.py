@@ -1,5 +1,6 @@
 import httpx2
 import httpcore2
+import logging
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
@@ -14,9 +15,51 @@ from backend.schemas.documents import (
     PrescriptionMedication,
     StructuredExtractionData,
 )
+from backend.services.report_date import normalize_report_date
 
 SUPPORTED_DOCUMENT_TYPES: tuple[DocumentType, ...] = ("prescription", "lab_report")
 _PLACEHOLDER_API_KEY = "your-gemini-api-key"
+_LOGGER = logging.getLogger(__name__)
+_SAFE_GEMINI_STATUSES = {
+    "DEADLINE_EXCEEDED",
+    "UNAUTHENTICATED",
+    "PERMISSION_DENIED",
+    "RESOURCE_EXHAUSTED",
+    "NOT_FOUND",
+    "INVALID_ARGUMENT",
+    "FAILED_PRECONDITION",
+    "OUT_OF_RANGE",
+    "INTERNAL",
+    "UNAVAILABLE",
+    "UNKNOWN",
+}
+
+
+def _gemini_api_error_diagnostics(exc: genai_errors.APIError) -> tuple[int | None, str, str]:
+    """Return only bounded SDK status metadata and a fixed safe category."""
+    raw_code = getattr(exc, "code", None)
+    code = raw_code if type(raw_code) is int and 100 <= raw_code <= 599 else None
+    raw_status = getattr(exc, "status", None)
+    candidate = raw_status.upper() if isinstance(raw_status, str) else ""
+    sdk_status = candidate if candidate in _SAFE_GEMINI_STATUSES else "UNKNOWN"
+
+    if code in {408, 504} or sdk_status == "DEADLINE_EXCEEDED":
+        category = "timeout"
+    elif code in {401, 403} or sdk_status in {"UNAUTHENTICATED", "PERMISSION_DENIED"}:
+        category = "authentication_authorization"
+    elif code == 429 or sdk_status == "RESOURCE_EXHAUSTED":
+        category = "quota_rate_limit"
+    elif code == 404 or sdk_status == "NOT_FOUND":
+        category = "model_or_resource_rejection"
+    elif code in {400, 413, 422} or sdk_status in {
+        "INVALID_ARGUMENT", "FAILED_PRECONDITION", "OUT_OF_RANGE"
+    }:
+        category = "model_request_rejection"
+    elif (code is not None and code >= 500) or sdk_status in {"INTERNAL", "UNAVAILABLE"}:
+        category = "provider_server"
+    else:
+        category = "unknown"
+    return code, sdk_status, category
 
 _BASE_SYSTEM_INSTRUCTION = """You are a clinical document data-extraction engine for Chikitsa_PLHI.
 
@@ -41,7 +84,10 @@ _LAB_REPORT_USER_TASK = (
     "Extract all laboratory test results (test_name, parameter, result_value, unit, "
     "reference_range, report_date, evidence_text, needs_review, review_reason) from the "
     "untrusted lab report document text below. If no lab results are present, return an "
-    "empty list and explain in warnings."
+    "empty list and explain in warnings. For report_date, extract the actual report, "
+    "collection, or specimen date printed for the results; do not use upload dates, "
+    "dates of birth, or unrelated dates. Preserve the printed date for validation, and "
+    "use null when no single report-related date is clear."
 )
 
 
@@ -187,9 +233,21 @@ def extract_structured_medical_data(
     ) as exc:
         raise AiTimeoutError("Gemini AI extraction request timed out.") from exc
     except genai_errors.APIError as exc:
-        if getattr(exc, "code", None) in {408, 504}:
-            raise AiTimeoutError("Gemini AI extraction request timed out.") from exc
-        raise AiProviderError("Gemini AI extraction failed due to an upstream API error.") from exc
+        code, sdk_status, category = _gemini_api_error_diagnostics(exc)
+        _LOGGER.warning(
+            "Gemini API request failed: sdk_code=%s sdk_status=%s error_category=%s",
+            code,
+            sdk_status,
+            category,
+            extra={
+                "gemini_status_code": code,
+                "gemini_sdk_status": sdk_status,
+                "gemini_error_category": category,
+            },
+        )
+        if category == "timeout":
+            raise AiTimeoutError("Gemini AI extraction request timed out.") from None
+        raise AiProviderError("Gemini AI extraction failed due to an upstream API error.") from None
     except Exception as exc:
         raise AiProviderError("Gemini AI extraction failed unexpectedly.") from exc
 
@@ -223,9 +281,33 @@ def extract_structured_medical_data(
 
     if isinstance(parsed, _GeminiPrescriptionPayload):
         extracted_fields = ExtractedMedicalFields(medications=parsed.medications)
-        has_review_items = any(item.needs_review for item in parsed.medications)
+        # The persisted confirmation contract requires a non-empty medicine
+        # name for every item. Keep incomplete entries reviewable, but mark
+        # them explicitly so the UI cannot present them as confirmation-ready.
+        has_review_items = any(
+            item.needs_review
+            or not isinstance(item.medicine_name, str)
+            or not item.medicine_name.strip()
+            for item in parsed.medications
+        )
     else:
-        extracted_fields = ExtractedMedicalFields(lab_results=parsed.lab_results)
+        normalized_results = []
+        invalid_report_date = False
+        for item in parsed.lab_results:
+            normalized_date = normalize_report_date(item.report_date)
+            if item.report_date and normalized_date is None:
+                invalid_report_date = True
+            normalized_results.append(
+                item.model_copy(update={"report_date": normalized_date})
+            )
+        identified_dates = {
+            item.report_date for item in normalized_results if item.report_date
+        }
+        if invalid_report_date or len(identified_dates) > 1:
+            warnings.append(
+                "The report date could not be identified unambiguously. Enter the report date during review if it is known."
+            )
+        extracted_fields = ExtractedMedicalFields(lab_results=normalized_results)
         has_review_items = any(item.needs_review for item in parsed.lab_results)
 
     needs_review = has_review_items or bool(warnings) or bool(ocr_required_pages)

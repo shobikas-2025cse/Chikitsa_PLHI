@@ -40,6 +40,18 @@ def _build_mixed_text_and_image_pdf(text_page_content: str) -> bytes:
     return doc.tobytes()
 
 
+def _mock_ocr_completed(_pdf_bytes, extraction_data):
+    pages = [
+        page.model_copy(update={
+            "ocr_status": "completed" if page.ocr_required else "not_required",
+        })
+        for page in extraction_data.pages
+    ]
+    return extraction_data.model_copy(
+        update={"extraction_status": "completed", "pages": pages}
+    )
+
+
 # --- Unit tests for extract_text_from_pdf ---
 
 
@@ -192,7 +204,10 @@ def test_extract_text_endpoint_success(authenticated_client) -> None:
     assert "Continue balanced diet." in payload["data"]["pages"][1]["text"]
 
 
-def test_extract_text_endpoint_ocr_required(authenticated_client) -> None:
+def test_extract_text_endpoint_ocr_required(authenticated_client, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "backend.routes.documents.extract_ocr_text", _mock_ocr_completed
+    )
     pdf_bytes = _build_pdf_bytes([""])
 
     response = authenticated_client.post(
@@ -204,19 +219,22 @@ def test_extract_text_endpoint_ocr_required(authenticated_client) -> None:
     payload = response.json()
     assert payload["success"] is True
     assert payload["data"]["total_pages"] == 1
-    assert payload["data"]["extraction_status"] == "ocr_required"
+    assert payload["data"]["extraction_status"] == "completed"
     assert payload["data"]["ocr_required"] is True
     assert payload["data"]["pages"] == [
         {
             "page_number": 1,
             "text": "",
             "ocr_required": True,
-            "ocr_status": "failed",
+            "ocr_status": "completed",
         }
     ]
 
 
-def test_extract_text_endpoint_mixed_pdf(authenticated_client) -> None:
+def test_extract_text_endpoint_mixed_pdf(authenticated_client, monkeypatch) -> None:
+    monkeypatch.setattr(
+        "backend.routes.documents.extract_ocr_text", _mock_ocr_completed
+    )
     pdf_bytes = _build_mixed_text_and_image_pdf(
         "Chikitsa Lab Report\nFasting Glucose: 94 mg/dL"
     )
@@ -230,7 +248,7 @@ def test_extract_text_endpoint_mixed_pdf(authenticated_client) -> None:
     payload = response.json()
     assert payload["success"] is True
     assert payload["data"]["total_pages"] == 2
-    assert payload["data"]["extraction_status"] == "ocr_required"
+    assert payload["data"]["extraction_status"] == "completed"
     assert payload["data"]["ocr_required"] is True
     assert payload["data"]["pages"][0]["page_number"] == 1
     assert payload["data"]["pages"][0]["ocr_required"] is False
@@ -240,7 +258,7 @@ def test_extract_text_endpoint_mixed_pdf(authenticated_client) -> None:
         "page_number": 2,
         "text": "",
         "ocr_required": True,
-        "ocr_status": "failed",
+        "ocr_status": "completed",
     }
 
 

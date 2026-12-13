@@ -5,13 +5,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from google.genai import errors as genai_errors
+from google.genai import types as genai_types
 from pydantic import SecretStr
 
 from backend.dependencies.auth import get_authenticated_user, get_current_user_supabase_client
 from backend.main import app
 from backend.routes import assistant as assistant_route
-from backend.services.copilot_service import CopilotService
+from backend.services.copilot_service import CopilotService, GeminiAnswerPayload
 
 USER_ID = "11111111-1111-4111-8111-111111111111"
 OTHER_USER_ID = "22222222-2222-4222-8222-222222222222"
@@ -168,6 +171,7 @@ class FakeSupabase:
                 {"id": "r2", "document_id": "d1", "test_name": "Glucose", "value": 999, "unit": "mg/dL", "reference_min": None, "reference_max": None, "status": "unverified-marker", "verified": False, "created_at": "2025-04-03"},
                 {"id": "r3", "document_id": "d2", "test_name": "Glucose", "value": 888, "unit": "mg/dL", "reference_min": None, "reference_max": None, "status": "other-user-marker", "verified": True, "created_at": "2025-05-02"},
             ] if include_records else []),
+            "prescription_items": [],
             "chat_sessions": [],
             "chat_messages": [],
         }
@@ -184,9 +188,10 @@ class FakeSupabase:
 
 
 class FakeGemini:
-    def __init__(self, response_text=None, error=None):
+    def __init__(self, response_text=None, error=None, response=None):
         self.response_text = response_text
         self.error = error
+        self.response = response
         self.calls = []
         self.models = self
 
@@ -194,7 +199,37 @@ class FakeGemini:
         self.calls.append(kwargs)
         if self.error:
             raise self.error
-        return SimpleNamespace(text=self.response_text)
+        if self.response is not None:
+            return self.response
+        if self.response_text is None:
+            return None
+        return genai_types.GenerateContentResponse(candidates=[
+            genai_types.Candidate(content=genai_types.Content(parts=[
+                genai_types.Part(text=self.response_text)
+            ]))
+        ])
+
+
+def sdk_response_without_text():
+    return genai_types.GenerateContentResponse(candidates=[
+        genai_types.Candidate(content=genai_types.Content(parts=[
+            genai_types.Part(text=None)
+        ]))
+    ])
+
+
+def sdk_response_with_usage(text, finish_reason, prompt_tokens, candidate_tokens):
+    return genai_types.GenerateContentResponse(
+        candidates=[genai_types.Candidate(
+            content=genai_types.Content(parts=[genai_types.Part(text=text)]),
+            finish_reason=finish_reason,
+            token_count=candidate_tokens,
+        )],
+        usage_metadata=genai_types.GenerateContentResponseUsageMetadata(
+            prompt_token_count=prompt_tokens,
+            candidates_token_count=candidate_tokens,
+        ),
+    )
 
 
 class AssistantEndpointTests(unittest.TestCase):
@@ -213,7 +248,10 @@ class AssistantEndpointTests(unittest.TestCase):
         app.dependency_overrides[get_current_user_supabase_client] = lambda: self.client
         self.settings_patch = patch(
             "backend.services.copilot_service.get_settings",
-            return_value=SimpleNamespace(gemini_api_key=SecretStr("test-key")),
+            return_value=SimpleNamespace(
+                gemini_api_key=SecretStr("test-key"),
+                gemini_model="configured-test-model",
+            ),
         )
         self.settings_patch.start()
         self.http = TestClient(app)
@@ -251,7 +289,65 @@ class AssistantEndpointTests(unittest.TestCase):
         self.assertNotIn("unverified-marker", prompt)
         self.assertNotIn("other-user-marker", prompt)
         self.assertNotIn("Prior conversation context", prompt)
-        self.assertEqual(self.fake_gemini.calls[0]["model"], "gemini-3.8-flash")
+        self.assertEqual(self.fake_gemini.calls[0]["model"], "configured-test-model")
+        sdk_config = genai_types.GenerateContentConfig.model_validate(
+            self.fake_gemini.calls[0]["config"]
+        )
+        self.assertIsNone(sdk_config.response_schema)
+        self.assertEqual(
+            sdk_config.response_json_schema,
+            GeminiAnswerPayload.model_json_schema(),
+        )
+        self.assertEqual(sdk_config.max_output_tokens, 2048)
+
+    def test_copilot_retrieves_only_confirmed_owned_prescriptions_with_source_date(self):
+        self.client.tables["medical_documents"].extend([
+            {
+                "id": "d3", "profile_id": PROFILE_ID, "file_name": "confirmed-rx.pdf",
+                "report_date": "2025-07-01", "document_type": "prescription",
+                "extraction_status": "confirmed", "extracted_data": {"verification_status": "confirmed"},
+            },
+            {
+                "id": "d4", "profile_id": PROFILE_ID, "file_name": "pending-rx.pdf",
+                "report_date": "2025-07-02", "document_type": "prescription",
+                "extraction_status": "pending_confirmation", "extracted_data": {"verification_status": "pending_user_confirmation"},
+            },
+            {
+                "id": "d5", "profile_id": OTHER_PROFILE_ID, "file_name": "other-user-rx.pdf",
+                "report_date": "2025-07-03", "document_type": "prescription",
+                "extraction_status": "confirmed", "extracted_data": {"verification_status": "confirmed"},
+            },
+            {
+                "id": "d6", "profile_id": PROFILE_ID, "file_name": "rejected-rx.pdf",
+                "report_date": "2025-07-04", "document_type": "prescription",
+                "extraction_status": "pending_confirmation", "extracted_data": {"verification_status": "rejected"},
+            },
+        ])
+        self.client.tables["prescription_items"] = [
+            {"id": "rx1", "document_id": "d3", "medicine_name": "Metformin", "dosage": "500 mg", "frequency": "twice daily", "duration": "30 days", "instructions": "with meals", "verified": True},
+            {"id": "rx2", "document_id": "d3", "medicine_name": "UnverifiedMedicine", "verified": False},
+            {"id": "rx3", "document_id": "d4", "medicine_name": "UnconfirmedDocumentMedicine", "verified": True},
+            {"id": "rx4", "document_id": "d5", "medicine_name": "PrivateDrug", "verified": True},
+            {"id": "rx5", "document_id": "d6", "medicine_name": "RejectedMedicine", "verified": True},
+        ]
+        self.fake_gemini.response_text = json.dumps({
+            "answer": "Your confirmed prescription lists Metformin.",
+            "sufficient_information": True,
+            "source_record_ids": ["prescription_item:rx1"],
+        })
+        response = self.http.post("/api/v1/assistant/chat", json={"question": "What medicine is recorded?"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["sources"], [{
+            "record_id": "prescription_item:rx1", "report_name": "confirmed-rx.pdf",
+            "report_date": "2025-07-01", "test_name": "Metformin",
+        }])
+        prompt = self.fake_gemini.calls[0]["contents"]
+        self.assertIn("Metformin", prompt)
+        self.assertIn("500 mg", prompt)
+        self.assertNotIn("UnverifiedMedicine", prompt)
+        self.assertNotIn("UnconfirmedDocumentMedicine", prompt)
+        self.assertNotIn("RejectedMedicine", prompt)
+        self.assertNotIn("PrivateDrug", prompt)
 
     def test_unauthenticated_requests_are_rejected(self):
         app.dependency_overrides.pop(get_authenticated_user)
@@ -290,6 +386,230 @@ class AssistantEndpointTests(unittest.TestCase):
         self.fake_gemini.error = RuntimeError("provider failure")
         response = self.http.post("/api/v1/assistant/chat", json={"question": "What is my glucose?"})
         self.assertEqual(response.status_code, 503)
+        self.assertEqual(self.client.tables["chat_sessions"], [])
+        self.assertEqual(self.client.tables["chat_messages"], [])
+
+    def test_provider_503_is_retried_once_and_successful_chat_is_persisted(self):
+        class TemporaryProviderError(Exception):
+            code = 503
+
+        class RetryOnceGemini(FakeGemini):
+            attempts = 0
+
+            def generate_content(inner_self, **kwargs):
+                inner_self.calls.append(kwargs)
+                inner_self.attempts += 1
+                if inner_self.attempts == 1:
+                    raise TemporaryProviderError("sensitive upstream response")
+                return genai_types.GenerateContentResponse(candidates=[
+                    genai_types.Candidate(content=genai_types.Content(parts=[
+                        genai_types.Part(text=json.dumps({
+                            "answer": "Your verified report records glucose at 90 mg/dL.",
+                            "sufficient_information": True,
+                            "source_record_ids": ["r1"],
+                        }))
+                    ]))
+                ])
+
+        retrying = RetryOnceGemini()
+        assistant_route.copilot_service = CopilotService(
+            gemini_client_factory=lambda api_key: retrying
+        )
+        with self.assertLogs("backend.services.copilot_service", level="WARNING") as captured:
+            response = self.http.post(
+                "/api/v1/assistant/chat", json={"question": "What is my glucose?"}
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(retrying.attempts, 2)
+        self.assertEqual(
+            [row["role"] for row in self.client.tables["chat_messages"]],
+            ["user", "assistant"],
+        )
+        self.assertIn("category=provider stage=provider_request status=503", captured.output[0])
+        self.assertNotIn("sensitive upstream response", " ".join(captured.output))
+
+    def test_provider_400_logs_only_allowlisted_diagnostics_and_is_not_retried(self):
+        secret_detail = "PRIVATE_PROVIDER_TEXT_WITH_NO_MEDICAL_DATA"
+        api_error = genai_errors.APIError(400, {
+            "error": {
+                "code": 400,
+                "status": "INVALID_ARGUMENT",
+                "message": secret_detail,
+                "details": [{
+                    "fieldViolations": [{
+                        "field": "generationConfig.responseSchema",
+                        "description": secret_detail,
+                    }],
+                }],
+            },
+        })
+        self.fake_gemini.error = api_error
+        with self.assertLogs("backend.services.copilot_service", level="WARNING") as captured:
+            response = self.http.post(
+                "/api/v1/assistant/chat", json={"question": "What is my glucose?"}
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(len(self.fake_gemini.calls), 1)
+        safe_log = " ".join(captured.output)
+        self.assertIn("status=400", safe_log)
+        self.assertIn("sdk_status=INVALID_ARGUMENT", safe_log)
+        self.assertIn("error_category=model_request_rejection", safe_log)
+        self.assertIn("invalid_field=response_schema", safe_log)
+        self.assertNotIn(secret_detail, safe_log)
+        self.assertEqual(self.client.tables["chat_sessions"], [])
+        self.assertEqual(self.client.tables["chat_messages"], [])
+
+    def test_gemini_response_validation_reports_safe_specific_categories(self):
+        cases = [
+            ("empty_response", FakeGemini(response=None)),
+            (
+                "missing_candidate",
+                FakeGemini(response=genai_types.GenerateContentResponse(candidates=[])),
+            ),
+            ("missing_text", FakeGemini(response=sdk_response_without_text())),
+            (
+                "invalid_json",
+                FakeGemini(response_text="{not valid PRIVATE_RESPONSE_SECRET}"),
+            ),
+            ("truncated_json", FakeGemini(response_text='{"answer":')),
+            ("unexpected_shape", FakeGemini(response_text='[{"answer":"x"}]')),
+            (
+                "schema_validation",
+                FakeGemini(response_text=json.dumps({
+                    "answer": 90,
+                    "sufficient_information": True,
+                    "source_record_ids": ["r1"],
+                })),
+            ),
+        ]
+        for reason, gemini in cases:
+            with self.subTest(reason=reason):
+                assistant_route.copilot_service = CopilotService(
+                    gemini_client_factory=lambda api_key, gemini=gemini: gemini
+                )
+                with self.assertLogs(
+                    "backend.services.copilot_service", level="WARNING"
+                ) as captured:
+                    response = self.http.post(
+                        "/api/v1/assistant/chat",
+                        json={"question": "What is my glucose?"},
+                    )
+                self.assertEqual(response.status_code, 503)
+                self.assertTrue(
+                    any(
+                        f"category=response_validation reason={reason} status=0" in line
+                        for line in captured.output
+                    ),
+                    captured.output,
+                )
+                self.assertNotIn("PRIVATE_RESPONSE_SECRET", " ".join(captured.output))
+                self.assertEqual(self.client.tables["chat_sessions"], [])
+                self.assertEqual(self.client.tables["chat_messages"], [])
+
+    def test_fenced_and_surrounded_json_responses_are_parsed_and_persisted(self):
+        payload = json.dumps({
+            "answer": "Your verified report records glucose at 90 mg/dL.",
+            "sufficient_information": True,
+            "source_record_ids": ["r1"],
+        })
+        cases = [
+            ("fenced_json", f"```json\n{payload}\n```"),
+            ("extra_text", f"Here is the result:\n{payload}\nThat is what was recorded."),
+        ]
+        for expected_category, response_text in cases:
+            with self.subTest(expected_category=expected_category):
+                self.fake_gemini.response_text = response_text
+                with self.assertLogs(
+                    "backend.services.copilot_service", level="INFO"
+                ) as captured:
+                    response = self.http.post(
+                        "/api/v1/assistant/chat",
+                        json={"question": "What is my glucose?"},
+                    )
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn(
+                    f"copilot_response_format category={expected_category}",
+                    " ".join(captured.output),
+                )
+                self.assertEqual(
+                    [message["role"] for message in self.client.tables["chat_messages"][-2:]],
+                    ["user", "assistant"],
+                )
+
+    def test_max_tokens_truncation_logs_only_safe_response_metadata(self):
+        secret_marker = "PRIVATE_RESPONSE_CONTENT"
+        self.fake_gemini.response = sdk_response_with_usage(
+            f'{{"answer":"{secret_marker}',
+            genai_types.FinishReason.MAX_TOKENS,
+            prompt_tokens=842,
+            candidate_tokens=679,
+        )
+        with self.assertLogs("backend.services.copilot_service", level="WARNING") as captured:
+            response = self.http.post(
+                "/api/v1/assistant/chat", json={"question": "What is my glucose?"}
+            )
+        self.assertEqual(response.status_code, 503)
+        safe_log = " ".join(captured.output)
+        self.assertIn("reason=truncated_json", safe_log)
+        self.assertIn("finish_reason=MAX_TOKENS", safe_log)
+        self.assertIn("candidate_token_count=679", safe_log)
+        self.assertIn("output_token_limit=2048", safe_log)
+        self.assertIn("truncation_category=output_token_limit", safe_log)
+        self.assertNotIn("842", safe_log)
+        self.assertNotIn(secret_marker, safe_log)
+        self.assertEqual(self.client.tables["chat_messages"], [])
+
+    def test_stop_with_complete_json_succeeds_without_truncation_diagnostic(self):
+        text = json.dumps({
+            "answer": "Your verified report records glucose at 90 mg/dL.",
+            "sufficient_information": True,
+            "source_record_ids": ["r1"],
+        })
+        self.fake_gemini.response = sdk_response_with_usage(
+            text,
+            genai_types.FinishReason.STOP,
+            prompt_tokens=842,
+            candidate_tokens=41,
+        )
+        with self.assertNoLogs("backend.services.copilot_service", level="INFO"):
+            response = self.http.post(
+                "/api/v1/assistant/chat", json={"question": "What is my glucose?"}
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(
+            [message["role"] for message in self.client.tables["chat_messages"]],
+            ["user", "assistant"],
+        )
+
+    def test_stop_with_incomplete_json_is_diagnosed_as_parser_truncation(self):
+        self.fake_gemini.response = sdk_response_with_usage(
+            '{"answer":',
+            genai_types.FinishReason.STOP,
+            prompt_tokens=842,
+            candidate_tokens=16,
+        )
+        with self.assertLogs("backend.services.copilot_service", level="WARNING") as captured:
+            response = self.http.post(
+                "/api/v1/assistant/chat", json={"question": "What is my glucose?"}
+            )
+        self.assertEqual(response.status_code, 503)
+        safe_log = " ".join(captured.output)
+        self.assertIn("finish_reason=STOP", safe_log)
+        self.assertIn("candidate_token_count=16", safe_log)
+        self.assertIn("truncation_category=response_parse", safe_log)
+
+    def test_verified_record_database_failure_is_not_reported_as_provider_failure(self):
+        with patch(
+            "backend.services.copilot_service.HealthTimelineService.get_verified_records",
+            side_effect=HTTPException(
+                status_code=502, detail="Unable to retrieve health records"
+            ),
+        ):
+            response = self.http.post(
+                "/api/v1/assistant/chat", json={"question": "What is my glucose?"}
+            )
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(self.fake_gemini.calls, [])
         self.assertEqual(self.client.tables["chat_sessions"], [])
         self.assertEqual(self.client.tables["chat_messages"], [])
 

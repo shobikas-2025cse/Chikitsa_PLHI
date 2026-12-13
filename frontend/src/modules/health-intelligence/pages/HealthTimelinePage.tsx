@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CalendarDays,
   ChevronDown,
@@ -23,6 +23,7 @@ import {
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
 import { ReportComparisonFeature } from '../components/ReportComparisonFeature';
+import { documentWorkflow } from '../services/documentService';
 import {
   formatReferenceRange,
   formatReportDate,
@@ -82,6 +83,28 @@ function ReportDetails({ records }: { records: VerifiedHealthRecord[] }) {
 
 function ReportCard({ report }: { report: TimelineReport }) {
   const [expanded, setExpanded] = useState(false);
+  const [reportDate, setReportDate] = useState(report.reportDate?.slice(0, 10) ?? '');
+  const [savingDate, setSavingDate] = useState(false);
+  const [dateMessage, setDateMessage] = useState('');
+  const queryClient = useQueryClient();
+
+  const saveReportDate = async () => {
+    if (!reportDate || savingDate) return;
+    setSavingDate(true);
+    setDateMessage('');
+    try {
+      await documentWorkflow.saveReportDate(report.id, reportDate);
+      await queryClient.invalidateQueries({
+        queryKey: ['health-intelligence', 'verified-timeline-reports'],
+      });
+      setDateMessage('Report date saved. Comparison is now available when another dated report exists.');
+    } catch {
+      setDateMessage('The report date could not be saved. Check the date and try again.');
+    } finally {
+      setSavingDate(false);
+    }
+  };
+
   return (
     <Card className="space-y-4">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
@@ -123,6 +146,32 @@ function ReportCard({ report }: { report: TimelineReport }) {
             aria-hidden="true"
           />
         </button>
+      </div>
+      <div className="rounded-lg border border-[#E5E9E5] bg-[#F7F8F4] p-3">
+        <label htmlFor={`report-date-${report.id}`} className="block text-xs font-semibold text-[#52645C]">
+          Correct report date
+        </label>
+        <p className="mt-1 text-xs text-[#78847E]">
+          Use the date printed on the report. No upload date is substituted.
+        </p>
+        <div className="mt-2 flex flex-wrap items-end gap-2">
+          <input
+            id={`report-date-${report.id}`}
+            type="date"
+            value={reportDate}
+            onChange={(event) => setReportDate(event.target.value)}
+            className="rounded-lg border border-[#D8E0DA] bg-white px-3 py-2 text-sm text-[#283A35]"
+          />
+          <button
+            type="button"
+            onClick={() => void saveReportDate()}
+            disabled={!reportDate || savingDate}
+            className="rounded-lg border border-[#3F806F] px-3 py-2 text-xs font-semibold text-[#3F806F] hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {savingDate ? 'Saving…' : 'Save date'}
+          </button>
+        </div>
+        {dateMessage ? <p role="status" className="mt-2 text-xs text-[#52645C]">{dateMessage}</p> : null}
       </div>
       {expanded ? <ReportDetails records={report.results} /> : null}
     </Card>

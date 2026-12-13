@@ -95,9 +95,11 @@ function formatMatchedChange(row: ComparisonRow): {
 function ResultSide({
   label,
   side,
+  reportDate,
 }: {
   label: string;
   side: ComparisonValueSide | undefined;
+  reportDate?: string;
 }) {
   return (
     <div className="rounded-lg border border-[#E5E9E5] bg-[#F7F8F4] p-3">
@@ -106,6 +108,7 @@ function ResultSide({
       </p>
       {side ? (
         <>
+          {reportDate ? <p className="mt-1 text-xs text-[#78847E]">Report date: {formatReportDate(reportDate)}</p> : null}
           <p className="mt-1 text-sm font-semibold text-[#283A35]">
             {formatSideValue(side)}
           </p>
@@ -165,9 +168,21 @@ function ComparisonRowCard({ row }: { row: ComparisonRow }) {
         </p>
       ) : null}
 
+      {row.explanation ? (
+        <p className="mt-3 rounded-lg bg-[#F7F8F4] p-3 text-sm text-[#283A35]">{row.explanation}</p>
+      ) : null}
+      {row.warnings.length > 0 ? (
+        <ul className="mt-2 list-disc pl-5 text-xs text-amber-800">
+          {row.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+        </ul>
+      ) : null}
+      <p className="mt-2 break-all text-[11px] text-[#78847E]">
+        Source documents: {row.previous_document_id} · {row.latest_document_id}
+      </p>
+
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <ResultSide label="Previous report" side={previous} />
-        <ResultSide label="Latest report" side={latest} />
+        <ResultSide label="Previous report" side={previous} reportDate={row.previous_report_date} />
+        <ResultSide label="Latest report" side={latest} reportDate={row.latest_report_date} />
       </div>
 
       {row.kind === 'ambiguous' ? (
@@ -201,6 +216,7 @@ export function ReportComparisonFeature({
     () => reports.filter((report) => Boolean(report.reportDate)),
     [reports]
   );
+  const undatedReportCount = reports.length - datedReports.length;
 
   const [latestId, setLatestId] = useState(datedReports[0]?.id ?? '');
   const [previousId, setPreviousId] = useState(datedReports[1]?.id ?? '');
@@ -259,7 +275,11 @@ export function ReportComparisonFeature({
     return (
       <EmptyState
         title="Two dated verified reports are needed"
-        description="At least two verified medical documents with report dates are required before you can compare a previous and latest report."
+        description={
+          undatedReportCount > 0
+            ? `${undatedReportCount} verified report${undatedReportCount === 1 ? " has" : "s have"} no report date. In Health Timeline, enter the date printed on each report; once two reports are dated, select Compare again.`
+            : "At least two verified laboratory reports with report dates are required before you can compare a previous and latest report."
+        }
       />
     );
   }

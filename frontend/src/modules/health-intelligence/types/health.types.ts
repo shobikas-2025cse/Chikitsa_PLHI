@@ -98,8 +98,15 @@ export interface ComparisonRow {
   kind: ComparisonKind;
   previous: ComparisonValueSide[];
   latest: ComparisonValueSide[];
+  previous_report_date: string;
+  latest_report_date: string;
+  previous_document_id: string;
+  latest_document_id: string;
+  present_in_both: boolean;
   difference: number | null;
   percentage_change: number | null;
+  warnings: string[];
+  explanation: string | null;
 }
 
 export interface ReportComparisonResponse {

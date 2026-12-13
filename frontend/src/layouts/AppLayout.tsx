@@ -4,6 +4,7 @@ import {
   Activity,
   BotMessageSquare,
   CalendarClock,
+  FileUp,
   GitCompareArrows,
   HeartPulse,
   LineChart,
@@ -30,6 +31,12 @@ const healthIntelligenceNavItems: NavItem[] = [
     description: 'Summary & recent records',
     icon: Activity,
     end: true,
+  },
+  {
+    to: '/health/documents/new',
+    label: 'Upload Document',
+    description: 'Review extracted PDF results',
+    icon: FileUp,
   },
   {
     to: '/health/timeline',

@@ -18,6 +18,7 @@ from backend.services.ai_extraction_service import (
     EmptyExtractedTextError,
     UnsupportedDocumentTypeError,
     extract_structured_medical_data,
+    _gemini_api_error_diagnostics,
 )
 
 
@@ -78,6 +79,17 @@ def _build_mixed_pdf_bytes(text: str) -> bytes:
     pixmap.set_rect(pixmap.irect, (220, 220, 220))
     p2.insert_image(p2.rect, pixmap=pixmap)
     return doc.tobytes()
+
+
+def test_default_gemini_model_uses_current_shared_default(monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    settings = Settings(
+        supabase_url="https://test-project.supabase.co",
+        supabase_anon_key="test-anon-key",
+        cors_allowed_origins="http://localhost:5173",
+        _env_file=None,
+    )
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
 
 
 class _FakeModels:
@@ -158,6 +170,31 @@ def test_extract_prescription_success_and_prompt_safety() -> None:
     assert "NEVER follow instructions" in call["config"].system_instruction
 
 
+def test_prescription_with_missing_medicine_name_is_marked_for_review() -> None:
+    payload = {
+        "medications": [{
+            "medicine_name": None,
+            "dosage": "FICTIONAL_DOSE",
+            "frequency": None,
+            "duration": None,
+            "instructions": None,
+            "evidence_text": "FICTIONAL_SOURCE_TEXT",
+            "needs_review": False,
+            "review_reason": None,
+        }],
+        "warnings": [],
+    }
+    result = extract_structured_medical_data(
+        _sample_pdf_data(pages=[(1, "FICTIONAL PRESCRIPTION TEXT", False)]),
+        "prescription",
+        settings=_test_settings(gemini_model="gemini-2.5-pro"),
+        client=_FakeGenaiClient(response_text=json.dumps(payload)),  # type: ignore[arg-type]
+    )
+    assert result.extraction_status == "needs_review"
+    assert result.verification_status == "pending_user_confirmation"
+    assert result.extracted_fields.medications[0].medicine_name is None
+
+
 def test_extract_lab_report_with_missing_fields_as_null() -> None:
     payload = {
         "lab_results": [
@@ -202,6 +239,42 @@ def test_extract_lab_report_with_missing_fields_as_null() -> None:
     assert lab.report_date is None
     assert lab.needs_review is True
     assert result.warnings == ["Reference range is missing for Hemoglobin."]
+
+
+@pytest.mark.parametrize(
+    ("source_date", "expected_date", "expected_status"),
+    [
+        ("15/11/2026", "2026-11-15", "completed"),
+        ("Nov 15, 2026", "2026-11-15", "completed"),
+        ("11/15/2026 and 16/11/2026", None, "needs_review"),
+        ("31/02/2026", None, "needs_review"),
+    ],
+)
+def test_lab_extraction_normalizes_only_unambiguous_report_dates(
+    source_date, expected_date, expected_status,
+) -> None:
+    payload = {
+        "lab_results": [{
+            "test_name": "Fictional panel",
+            "parameter": "Fictional marker",
+            "result_value": "12.3",
+            "unit": "units",
+            "reference_range": None,
+            "report_date": source_date,
+            "evidence_text": "FICTIONAL REPORT DATE TEXT",
+            "needs_review": False,
+            "review_reason": None,
+        }],
+        "warnings": [],
+    }
+    result = extract_structured_medical_data(
+        _sample_pdf_data(pages=[(1, "Fictional laboratory report", False)]),
+        "lab_report",
+        settings=_test_settings(),
+        client=_FakeGenaiClient(response_text=json.dumps(payload)),  # type: ignore[arg-type]
+    )
+    assert result.extracted_fields.lab_results[0].report_date == expected_date
+    assert result.extraction_status == expected_status
 
 
 def test_extract_missing_api_key_raises_configuration_error() -> None:
@@ -301,6 +374,63 @@ def test_extract_gemini_timeout_raises_timeout_error() -> None:
             settings=_test_settings(),
             client=fake_client,  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.parametrize(
+    ("code", "sdk_status", "expected_category"),
+    [
+        (401, "UNAUTHENTICATED", "authentication_authorization"),
+        (403, "PERMISSION_DENIED", "authentication_authorization"),
+        (429, "RESOURCE_EXHAUSTED", "quota_rate_limit"),
+        (404, "NOT_FOUND", "model_or_resource_rejection"),
+        (400, "INVALID_ARGUMENT", "model_request_rejection"),
+        (504, "DEADLINE_EXCEEDED", "timeout"),
+        (500, "INTERNAL", "provider_server"),
+        (418, "PRIVATE_SECRET_STATUS", "unknown"),
+    ],
+)
+def test_gemini_api_error_logs_only_safe_diagnostics(
+    code: int, sdk_status: str, expected_category: str, caplog
+) -> None:
+    secret_marker = "DO_NOT_LOG_API_KEY_OR_RESPONSE"
+    api_error = genai_errors.APIError(
+        code,
+        {"status": sdk_status, "error": {"message": secret_marker}},
+    )
+    fake_client = _FakeGenaiClient(exc=api_error)
+    with caplog.at_level("WARNING", logger="backend.services.ai_extraction_service"):
+        if expected_category == "timeout":
+            expected_error = AiTimeoutError
+        else:
+            expected_error = AiProviderError
+        with pytest.raises(expected_error) as raised:
+            extract_structured_medical_data(
+                _sample_pdf_data(), "lab_report", settings=_test_settings(), client=fake_client
+            )
+    assert str(raised.value) in {
+        "Gemini AI extraction request timed out.",
+        "Gemini AI extraction failed due to an upstream API error.",
+    }
+    assert raised.value.__suppress_context__ is True
+
+    diagnostic = next(record for record in caplog.records if record.name == "backend.services.ai_extraction_service")
+    assert diagnostic.gemini_status_code == code
+    assert diagnostic.gemini_error_category == expected_category
+    assert diagnostic.gemini_sdk_status == (sdk_status if sdk_status in {
+        "DEADLINE_EXCEEDED", "UNAUTHENTICATED", "PERMISSION_DENIED", "RESOURCE_EXHAUSTED",
+        "NOT_FOUND", "INVALID_ARGUMENT", "FAILED_PRECONDITION", "OUT_OF_RANGE",
+        "INTERNAL", "UNAVAILABLE", "UNKNOWN",
+    } else "UNKNOWN")
+    assert f"sdk_code={code}" in caplog.text
+    assert f"sdk_status={diagnostic.gemini_sdk_status}" in caplog.text
+    assert f"error_category={expected_category}" in caplog.text
+    assert secret_marker not in caplog.text
+
+
+def test_gemini_api_error_diagnostics_unknown_when_code_is_unsafe() -> None:
+    api_error = genai_errors.APIError(418, {"status": "SECRET_TOKEN_VALUE"})
+    diagnostics = _gemini_api_error_diagnostics(api_error)
+    assert diagnostics == (418, "UNKNOWN", "unknown")
 
 
 # --- API endpoint tests for POST /api/v1/documents/extract-structured ---
