@@ -1,4 +1,9 @@
-import type { TimelineReport, VerifiedHealthRecord } from '../services/healthIntelligenceService';
+import type {
+  ComparisonRow,
+  ComparisonValueSide,
+  TimelineReport,
+  VerifiedHealthRecord,
+} from '../types/health.types';
 
 export type ComparisonKind =
   | 'matched'
@@ -16,6 +21,185 @@ export interface ReportComparisonRow {
   latest: VerifiedHealthRecord[];
   direction?: ComparisonDirection;
   absoluteDifference?: number;
+}
+
+export type ValueChangeTone =
+  | 'increased'
+  | 'decreased'
+  | 'unchanged'
+  | 'warning'
+  | 'muted';
+
+export interface ComparisonDifferenceDisplay {
+  primary: string;
+  percentage: string | null;
+  note: string | null;
+}
+
+export interface ComparisonValueChangeDisplay {
+  label: string;
+  tone: ValueChangeTone;
+}
+
+export interface ComparisonCellDisplay {
+  primary: string;
+  status: string | null;
+  isMissing: boolean;
+  isDuplicate: boolean;
+}
+
+export function isComparableLabReport(report: TimelineReport): boolean {
+  if (!report.reportDate) return false;
+  if (!report.documentType) return true;
+  const normalized = report.documentType.trim().toLowerCase();
+  return normalized === 'lab' || normalized === 'lab_report';
+}
+
+export function orderReportsChronologically(
+  first: TimelineReport,
+  second: TimelineReport
+): { older: TimelineReport; newer: TimelineReport; swapped: boolean } {
+  const firstDate = first.reportDate?.slice(0, 10) ?? '';
+  const secondDate = second.reportDate?.slice(0, 10) ?? '';
+  if (firstDate && secondDate && firstDate > secondDate) {
+    return { older: second, newer: first, swapped: true };
+  }
+  return { older: first, newer: second, swapped: false };
+}
+
+export function formatComparisonCell(
+  sides: ComparisonValueSide[],
+  isMissingSide: boolean
+): ComparisonCellDisplay {
+  if (isMissingSide || sides.length === 0) {
+    return {
+      primary: 'Not recorded',
+      status: null,
+      isMissing: true,
+      isDuplicate: false,
+    };
+  }
+  if (sides.length > 1) {
+    const formattedValues = sides
+      .map((item) => {
+        const val = item.value ?? 'Value unavailable';
+        return item.unit ? `${val} ${item.unit}` : String(val);
+      })
+      .join(', ');
+    return {
+      primary: formattedValues,
+      status: null,
+      isMissing: false,
+      isDuplicate: true,
+    };
+  }
+  const [single] = sides;
+  const valueText =
+    single.value === null || single.value === undefined
+      ? 'Value unavailable'
+      : String(single.value);
+  return {
+    primary: single.unit ? `${valueText} ${single.unit}` : valueText,
+    status: single.status || null,
+    isMissing: false,
+    isDuplicate: false,
+  };
+}
+
+function formatSingleRange(side: ComparisonValueSide | undefined): string | null {
+  if (!side) return null;
+  const { reference_min: min, reference_max: max } = side;
+  if (min == null && max == null) return null;
+  const rangeText =
+    min == null
+      ? `≤ ${max}`
+      : max == null
+        ? `≥ ${min}`
+        : `${min} – ${max}`;
+  return side.unit ? `${rangeText} ${side.unit}` : rangeText;
+}
+
+export function formatRowReferenceRange(row: ComparisonRow): string | null {
+  const prevRange =
+    row.previous.length === 1 ? formatSingleRange(row.previous[0]) : null;
+  const latRange =
+    row.latest.length === 1 ? formatSingleRange(row.latest[0]) : null;
+  if (!prevRange && !latRange) return null;
+  if (prevRange && latRange && prevRange !== latRange) {
+    return `Ref: Report 1 (${prevRange}) · Report 2 (${latRange})`;
+  }
+  return `Ref: ${latRange ?? prevRange}`;
+}
+
+export function formatComparisonDifference(
+  row: ComparisonRow
+): ComparisonDifferenceDisplay {
+  if (row.kind === 'matched') {
+    if (row.difference === null) {
+      return {
+        primary: 'Unavailable',
+        percentage: null,
+        note: 'Numeric value missing',
+      };
+    }
+    const unit = row.latest[0]?.unit ?? row.previous[0]?.unit ?? '';
+    const diffRounded = Number(row.difference.toPrecision(12));
+    const sign = diffRounded > 0 ? '+' : '';
+    const primary = `${sign}${diffRounded}${unit ? ` ${unit}` : ''}`;
+    const percentage =
+      row.percentage_change !== null && diffRounded !== 0
+        ? `${row.percentage_change > 0 ? '+' : ''}${row.percentage_change.toFixed(1)}%`
+        : null;
+    return { primary, percentage, note: null };
+  }
+  if (row.kind === 'unit_mismatch') {
+    const prevUnit = row.previous[0]?.unit || 'missing';
+    const latUnit = row.latest[0]?.unit || 'missing';
+    return {
+      primary: 'Not calculated',
+      percentage: null,
+      note: `Units differ (${prevUnit} vs ${latUnit})`,
+    };
+  }
+  if (row.kind === 'ambiguous') {
+    return {
+      primary: 'Not calculated',
+      percentage: null,
+      note: 'Multiple results found',
+    };
+  }
+  return {
+    primary: '—',
+    percentage: null,
+    note: 'Single report only',
+  };
+}
+
+export function getValueChangeDisplay(
+  row: ComparisonRow
+): ComparisonValueChangeDisplay {
+  if (row.kind === 'matched') {
+    if (row.difference === null) {
+      return { label: 'Unavailable', tone: 'muted' };
+    }
+    if (row.difference > 0) {
+      return { label: 'Increased', tone: 'increased' };
+    }
+    if (row.difference < 0) {
+      return { label: 'Decreased', tone: 'decreased' };
+    }
+    return { label: 'Unchanged', tone: 'unchanged' };
+  }
+  if (row.kind === 'unit_mismatch') {
+    return { label: 'Unit mismatch', tone: 'warning' };
+  }
+  if (row.kind === 'ambiguous') {
+    return { label: 'Needs review', tone: 'warning' };
+  }
+  if (row.kind === 'previous_only') {
+    return { label: 'Report 1 only', tone: 'muted' };
+  }
+  return { label: 'Report 2 only', tone: 'muted' };
 }
 
 export function normalizeTestName(value: string | null): string {

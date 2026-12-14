@@ -13,6 +13,7 @@ export interface PaginationMetadata {
 export interface DashboardSourceDocument {
   id: string;
   file_name: string | null;
+  display_name?: string | null;
   document_type: string | null;
 }
 
@@ -52,6 +53,7 @@ export interface VerifiedHealthRecord {
     id: string;
     document_type: string | null;
     file_name: string | null;
+    display_name?: string | null;
     storage_path: string | null;
     extraction_status: string | null;
   };
@@ -66,6 +68,7 @@ export interface RecordsPageResponse {
 export interface TimelineReport {
   id: string;
   documentName: string;
+  originalFileName?: string;
   documentType: string | null;
   reportDate: string | null;
   results: VerifiedHealthRecord[];
@@ -81,6 +84,7 @@ export type ComparisonKind =
 export interface ComparisonDocumentSummary {
   id: string;
   file_name: string | null;
+  display_name?: string | null;
   document_type: string | null;
   report_date: string | null;
 }
@@ -125,6 +129,7 @@ export interface TrendReading {
   status: string | null;
   report_date: string | null;
   source_document_name: string | null;
+  source_document_display_name?: string | null;
   document_type: string | null;
 }
 
@@ -188,4 +193,79 @@ export interface SessionHistoryResponse {
 
 export interface SessionCreateResponse {
   session: ChatSessionMetadata;
+}
+
+export type DocumentProcessingStatus =
+  | 'uploaded'
+  | 'processing'
+  | 'extraction_completed'
+  | 'failed';
+
+export type DocumentConfirmationStatus =
+  | 'pending_extraction'
+  | 'pending_confirmation'
+  | 'confirmed'
+  | 'rejected'
+  | 'failed';
+
+export type DocumentLifecycleStage =
+  | 'Uploaded'
+  | 'Processing'
+  | 'Extraction completed'
+  | 'Pending confirmation'
+  | 'Confirmed'
+  | 'Rejected'
+  | 'Failed';
+
+export interface DocumentLifecycleSummary {
+  id: string;
+  profile_id: string;
+  profile_name: string | null;
+  document_type: string;
+  file_name: string;
+  display_name: string;
+  file_format: string;
+  storage_path: string | null;
+  has_original_file: boolean;
+  created_at: string | null;
+  report_date: string | null;
+  processing_status: DocumentProcessingStatus;
+  extraction_status: string;
+  confirmation_status: DocumentConfirmationStatus;
+  lifecycle_stage: DocumentLifecycleStage;
+  verified_record_count: number;
+  has_extracted_data: boolean;
+  can_resume_review: boolean;
+  can_retry_extraction: boolean;
+  comparison_eligible: boolean;
+  comparison_ineligible_reason: string | null;
+  recovery_needed: boolean;
+  recovery_reason: string | null;
+}
+
+export interface DocumentListResponse {
+  success: boolean;
+  documents: DocumentLifecycleSummary[];
+  count: number;
+  status_counts: Record<string, number>;
+}
+
+export interface DocumentDetailResponse {
+  success: boolean;
+  document: DocumentLifecycleSummary;
+  extraction: Record<string, unknown> | null;
+  verified_records: Array<Record<string, unknown>>;
+}
+
+export interface DocumentRecoveryResponse {
+  success: boolean;
+  document: DocumentLifecycleSummary;
+  actions_taken: string[];
+}
+
+export interface UpdateDocumentDisplayNameResponse {
+  success: boolean;
+  document_id: string;
+  file_name: string;
+  display_name: string;
 }

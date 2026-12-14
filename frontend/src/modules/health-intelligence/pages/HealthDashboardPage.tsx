@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
   Activity,
@@ -5,11 +7,15 @@ import {
   CalendarClock,
   CalendarDays,
   CheckCircle2,
+  Eye,
+  FileCheck2,
   FileText,
   FileUp,
+  FolderOpen,
   GitCompareArrows,
   LineChart,
 } from 'lucide-react';
+import { useAuth } from '../../../auth';
 import {
   AuthRequiredState,
   Card,
@@ -20,21 +26,44 @@ import {
   StatusBadge,
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
+import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { MetricCard } from '../components/MetricCard';
 import {
+  formatDateTime,
   formatReferenceRange,
   formatReportDate,
 } from '../components/recordDisplayUtils';
 import { useHealthDashboard } from '../hooks/useHealthDashboard';
+import { listMedicalDocuments } from '../services/documentService';
+import { HEALTH_INTELLIGENCE_QUERY_KEY } from '../services/documentWorkflow';
 import {
   extractApiErrorMessage,
   isUnauthenticatedError,
 } from '../services/healthIntelligenceService';
+import { listOwnedHealthProfiles } from '../services/healthProfiles';
+import type { DocumentLifecycleSummary } from '../types/health.types';
 
 export function HealthDashboardPage() {
   useDocumentTitle('Health Dashboard');
-  const summaryQuery = useHealthDashboard(10);
+  const { user } = useAuth();
+  const [selectedProfileId, setSelectedProfileId] = useState('');
+  const [previewDoc, setPreviewDoc] = useState<DocumentLifecycleSummary | null>(null);
+
+  const profilesQuery = useQuery({
+    queryKey: [...HEALTH_INTELLIGENCE_QUERY_KEY, 'profiles', user?.id],
+    queryFn: () => listOwnedHealthProfiles(user!.id),
+    enabled: Boolean(user?.id),
+  });
+  const summaryQuery = useHealthDashboard(10, selectedProfileId || undefined);
+  const documentsQuery = useQuery({
+    queryKey: [...HEALTH_INTELLIGENCE_QUERY_KEY, 'documents', selectedProfileId || 'all'],
+    queryFn: () => listMedicalDocuments(selectedProfileId || undefined),
+  });
+
+  const profiles = profilesQuery.data ?? [];
   const summary = summaryQuery.data;
+  const documents = documentsQuery.data?.documents ?? [];
+  const docStatusCounts = documentsQuery.data?.status_counts ?? {};
   const statusEntries = summary
     ? Object.entries(summary.counts_by_status)
     : [];
@@ -43,7 +72,7 @@ export function HealthDashboardPage() {
     <div className="space-y-6">
       <PageHeader
         title="Health Dashboard"
-        subtitle="Overview of your verified health records, source documents, and status breakdown."
+        subtitle="Overview of your verified health records, uploaded medical documents, and confirmation status."
         actions={
           <>
             <Link
@@ -51,7 +80,14 @@ export function HealthDashboardPage() {
               className="inline-flex items-center gap-2 rounded-lg bg-[#3F806F] px-3.5 py-2 text-sm font-medium text-white hover:bg-[#356c5e]"
             >
               <FileUp className="h-4 w-4" aria-hidden="true" />
-              Upload Medical PDF
+              Upload Document
+            </Link>
+            <Link
+              to="/health/documents"
+              className="inline-flex items-center gap-2 rounded-lg border border-[#E5E9E5] bg-[#FFFFFF] px-3.5 py-2 text-sm font-medium text-[#283A35] hover:bg-[#E5EEE7]"
+            >
+              <FolderOpen className="h-4 w-4 text-[#3F806F]" aria-hidden="true" />
+              Document Library
             </Link>
             <Link
               to="/health/timeline"
@@ -77,6 +113,27 @@ export function HealthDashboardPage() {
           </>
         }
       />
+
+      {profiles.length > 1 ? (
+        <Card padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs font-semibold text-[#52645C]">
+            Viewing health profile
+          </span>
+          <select
+            aria-label="Filter dashboard by health profile"
+            value={selectedProfileId}
+            onChange={(event) => setSelectedProfileId(event.target.value)}
+            className="rounded-lg border border-[#D8E0DA] bg-white px-3 py-1.5 text-sm text-[#283A35]"
+          >
+            <option value="">All my health profiles</option>
+            {profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.full_name}
+              </option>
+            ))}
+          </select>
+        </Card>
+      ) : null}
 
       {summaryQuery.isLoading ? (
         <LoadingState label="Loading health dashboard summary..." />
@@ -216,6 +273,125 @@ export function HealthDashboardPage() {
             </Card>
           </div>
 
+          {/* Uploaded Medical Documents & Confirmation Pipeline */}
+          <Card className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-semibold text-[#283A35]">
+                  Uploaded Medical Documents
+                </h2>
+                <p className="text-xs text-[#78847E]">
+                  Documents must finish extraction and be confirmed before their measurements become verified records.
+                </p>
+              </div>
+              <Link
+                to="/health/documents"
+                className="text-xs font-semibold text-[#3F806F] hover:underline"
+              >
+                Open Document Library
+              </Link>
+            </div>
+
+            <div className="flex flex-wrap gap-2 text-xs">
+              <span className="rounded-full border border-[#D4E4DC] bg-[#E5EEE7] px-3 py-1 font-medium text-[#283A35]">
+                Confirmed: {docStatusCounts.confirmed ?? 0}
+              </span>
+              <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1 font-medium text-amber-900">
+                Pending confirmation: {docStatusCounts.pending_confirmation ?? 0}
+              </span>
+              <span className="rounded-full border border-sky-200 bg-sky-50 px-3 py-1 font-medium text-sky-900">
+                Pending extraction: {docStatusCounts.pending_extraction ?? 0}
+              </span>
+              {(docStatusCounts.failed ?? 0) > 0 ? (
+                <span className="rounded-full border border-red-200 bg-red-50 px-3 py-1 font-medium text-red-800">
+                  Failed: {docStatusCounts.failed}
+                </span>
+              ) : null}
+            </div>
+
+            {summary.total_medical_documents > 0 && summary.total_verified_records === 0 ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+                You have {summary.total_medical_documents} uploaded document
+                {summary.total_medical_documents === 1 ? '' : 's'}, but 0 verified records yet. Review and confirm extracted laboratory values (or retry pending extraction) below or in the{' '}
+                <Link to="/health/documents" className="font-semibold underline">
+                  Medical Document Library
+                </Link>
+                .
+              </div>
+            ) : null}
+
+            {documentsQuery.isLoading ? (
+              <p className="text-xs text-[#78847E]">Loading uploaded documents…</p>
+            ) : documentsQuery.isError ? (
+              <p role="alert" className="text-xs text-red-700">
+                Could not load uploaded document details.
+              </p>
+            ) : documents.length === 0 ? (
+              <EmptyState
+                title="No documents uploaded yet"
+                description="Upload a PDF, JPG, JPEG, or PNG medical report to extract and confirm health records."
+              />
+            ) : (
+              <ul className="divide-y divide-[#E5E9E5] rounded-lg border border-[#E5E9E5]">
+                {documents.slice(0, 5).map((doc) => (
+                  <li
+                    key={doc.id}
+                    className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-sm font-medium text-[#283A35]">
+                          {doc.display_name}
+                        </span>
+                        <span className="rounded bg-[#F7F8F4] px-1.5 py-0.5 text-[11px] font-semibold text-[#52645C] ring-1 ring-[#E5E9E5]">
+                          {doc.file_format}
+                        </span>
+                        <span className="rounded-full border border-[#D4E4DC] bg-[#F7F8F4] px-2.5 py-0.5 text-[11px] font-medium text-[#283A35]">
+                          {doc.lifecycle_stage}
+                        </span>
+                      </div>
+                      <p className="mt-0.5 text-xs text-[#78847E]">
+                        Original file: {doc.file_name} ·{' '}
+                        {doc.document_type === 'prescription' ? 'Prescription' : 'Lab report'}
+                        {doc.created_at ? ` · Uploaded ${formatDateTime(doc.created_at)}` : ''}
+                        {doc.report_date ? ` · Report date ${formatReportDate(doc.report_date)}` : ''}
+                        {` · ${doc.verified_record_count} verified`}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {doc.has_original_file ? (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewDoc(doc)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#E5E9E5] bg-white px-2.5 py-1.5 text-xs font-medium text-[#283A35] hover:bg-[#E5EEE7]"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-[#3F806F]" aria-hidden="true" />
+                          View
+                        </button>
+                      ) : null}
+                      {doc.can_resume_review ? (
+                        <Link
+                          to={`/health/documents/new?documentId=${encodeURIComponent(doc.id)}`}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#3F806F] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#356c5e]"
+                        >
+                          <FileCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Review & confirm
+                        </Link>
+                      ) : (
+                        <Link
+                          to={`/health/documents/new?documentId=${encodeURIComponent(doc.id)}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#3F806F] px-2.5 py-1.5 text-xs font-semibold text-[#3F806F] hover:bg-[#E5EEE7]"
+                        >
+                          Open
+                        </Link>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Card>
+
           {/* Recent Verified Records */}
           <Card>
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
@@ -277,9 +453,24 @@ export function HealthDashboardPage() {
                           {formatReportDate(record.report_date)}
                         </td>
                         <td className="px-4 py-3 text-[#78847E]">
-                          <div className="max-w-[200px] truncate" title={record.source_document.file_name ?? undefined}>
-                            {record.source_document.file_name || 'Unnamed document'}
+                          <div
+                            className="max-w-[220px] truncate font-medium text-[#283A35]"
+                            title={record.source_document.display_name || record.source_document.file_name || undefined}
+                          >
+                            {record.source_document.display_name ||
+                              record.source_document.file_name ||
+                              'Unnamed document'}
                           </div>
+                          {record.source_document.file_name &&
+                          record.source_document.display_name &&
+                          record.source_document.display_name !== record.source_document.file_name ? (
+                            <div
+                              className="max-w-[220px] truncate text-xs text-[#78847E]"
+                              title={record.source_document.file_name}
+                            >
+                              Original file: {record.source_document.file_name}
+                            </div>
+                          ) : null}
                           {record.source_document.document_type ? (
                             <div className="text-xs text-[#78847E]/80">
                               {record.source_document.document_type}
@@ -298,6 +489,13 @@ export function HealthDashboardPage() {
           </Card>
         </>
       )}
+      <DocumentPreviewModal
+        documentId={previewDoc?.id ?? null}
+        displayName={previewDoc?.display_name}
+        fileName={previewDoc?.file_name ?? ''}
+        fileFormat={previewDoc?.file_format}
+        onClose={() => setPreviewDoc(null)}
+      />
     </div>
   );
 }

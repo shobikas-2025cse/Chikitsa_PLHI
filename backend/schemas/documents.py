@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Any, Literal
 from datetime import date
 from uuid import UUID
 
@@ -23,10 +23,10 @@ class ExtractedPage(BaseModel):
 
 
 class PdfExtractionData(BaseModel):
-    """Structured result of PyMuPDF text extraction."""
+    """Structured result of document text/OCR extraction."""
 
-    filename: str = Field(..., description="Uploaded PDF filename.")
-    total_pages: int = Field(..., ge=1, description="Total number of pages in the PDF.")
+    filename: str = Field(..., description="Uploaded document filename.")
+    total_pages: int = Field(..., ge=1, description="Total number of pages in the document.")
     extraction_status: Literal["completed", "ocr_required"] = Field(
         ...,
         description="Extraction outcome: 'completed' or 'ocr_required'.",
@@ -99,7 +99,7 @@ class LabTestResult(BaseModel):
     )
     result_value: str | None = Field(
         default=None,
-        description="Observed value preserving original formatting, or null if missing.",
+        description="Observed numeric or textual value, or null if missing.",
     )
     unit: str | None = Field(
         default=None,
@@ -108,6 +108,26 @@ class LabTestResult(BaseModel):
     reference_range: str | None = Field(
         default=None,
         description="Reference/normal range as printed, or null if missing.",
+    )
+    reference_min: float | None = Field(
+        default=None,
+        description="Numeric lower reference bound if unambiguously parsed or confirmed.",
+    )
+    reference_max: float | None = Field(
+        default=None,
+        description="Numeric upper reference bound if unambiguously parsed or confirmed.",
+    )
+    flag: str | None = Field(
+        default=None,
+        description="Abnormality flag (e.g. H, L) or textual status (e.g. Negative), separate from numeric value.",
+    )
+    normalization_warning: str | None = Field(
+        default=None,
+        description="Explanation of any conservative OCR unit/flag normalization performed.",
+    )
+    excluded: bool = Field(
+        default=False,
+        description="True when the user left an incomplete row unconfirmed during review.",
     )
     report_date: str | None = Field(
         default=None,
@@ -143,7 +163,7 @@ class ExtractedMedicalFields(BaseModel):
 class StructuredExtractionData(BaseModel):
     """Structured AI extraction payload pending user confirmation."""
 
-    filename: str = Field(..., description="Uploaded PDF filename.")
+    filename: str = Field(..., description="Uploaded document filename.")
     document_type: DocumentType = Field(
         ...,
         description="Target medical document type ('prescription' or 'lab_report').",
@@ -156,7 +176,7 @@ class StructuredExtractionData(BaseModel):
         default="pending_user_confirmation",
         description="Document-level verification state.",
     )
-    total_pages: int = Field(..., ge=1, description="Total number of pages in the PDF.")
+    total_pages: int = Field(..., ge=1, description="Total number of pages in the document.")
     ocr_required: bool = Field(
         ...,
         description="True when one or more pages were flagged for OCR, regardless of outcome.",
@@ -172,6 +192,18 @@ class StructuredExtractionData(BaseModel):
     extracted_fields: ExtractedMedicalFields = Field(
         ...,
         description="Structured fields extracted for the given document type.",
+    )
+    provider_name: str | None = Field(
+        default=None,
+        description="Laboratory, hospital, or clinic name explicitly printed on the document, or null.",
+    )
+    report_category: str | None = Field(
+        default=None,
+        description="Report or test category title explicitly printed on the document, or null.",
+    )
+    display_name: str | None = Field(
+        default=None,
+        description="Automatically generated human-readable medical record name, or original filename fallback.",
     )
     warnings: list[str] = Field(
         default_factory=list,
@@ -193,6 +225,8 @@ class PersistedDocumentResponse(BaseModel):
     document_id: UUID
     profile_id: UUID
     storage_path: str
+    file_name: str | None = None
+    display_name: str | None = None
     report_date: date | None = None
     extraction_status: Literal["pending", "pending_confirmation"]
     extraction: StructuredExtractionData | None = None
@@ -218,6 +252,7 @@ class ConfirmDocumentResponse(BaseModel):
     document_id: UUID
     status: Literal["confirmed", "already_confirmed"]
     records_inserted: int
+    pending_excluded_count: int = 0
 
 
 class SaveDocumentReportDateRequest(BaseModel):
@@ -242,3 +277,104 @@ class PrescriptionRejectionResponse(BaseModel):
     success: bool = True
     document_id: UUID
     status: Literal["rejected", "already_rejected"]
+
+
+ProcessingStatus = Literal["uploaded", "processing", "extraction_completed", "failed"]
+ConfirmationStatus = Literal[
+    "pending_extraction",
+    "pending_confirmation",
+    "confirmed",
+    "rejected",
+    "failed",
+]
+LifecycleStage = Literal[
+    "Uploaded",
+    "Processing",
+    "Extraction completed",
+    "Pending confirmation",
+    "Confirmed",
+    "Rejected",
+    "Failed",
+]
+
+
+class DocumentLifecycleSummary(BaseModel):
+    id: UUID
+    profile_id: UUID
+    profile_name: str | None = None
+    document_type: str
+    file_name: str
+    display_name: str
+    file_format: str
+    storage_path: str | None = None
+    has_original_file: bool
+    created_at: str | None = None
+    report_date: date | None = None
+    processing_status: ProcessingStatus
+    extraction_status: str
+    confirmation_status: ConfirmationStatus
+    lifecycle_stage: LifecycleStage
+    verified_record_count: int = 0
+    has_extracted_data: bool = False
+    can_resume_review: bool = False
+    can_retry_extraction: bool = False
+    comparison_eligible: bool = False
+    comparison_ineligible_reason: str | None = None
+    recovery_needed: bool = False
+    recovery_reason: str | None = None
+
+
+class DocumentListResponse(BaseModel):
+    success: bool = True
+    documents: list[DocumentLifecycleSummary]
+    count: int
+    status_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class DocumentDetailResponse(BaseModel):
+    success: bool = True
+    document: DocumentLifecycleSummary
+    extraction: StructuredExtractionData | dict[str, Any] | None = None
+    verified_records: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DocumentRecoveryResponse(BaseModel):
+    success: bool = True
+    document: DocumentLifecycleSummary
+    actions_taken: list[str] = Field(default_factory=list)
+
+
+class UpdateDocumentDisplayNameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: str = Field(min_length=1, max_length=200)
+
+
+class UpdateDocumentDisplayNameResponse(BaseModel):
+    success: bool = True
+    document_id: UUID
+    file_name: str
+    display_name: str
+
+
+class LabReviewCorrectionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    test_name: str = Field(min_length=1, max_length=200)
+    value: float | None = None
+    unit: str | None = Field(default=None, max_length=100)
+    reference_range: str | None = Field(default=None, max_length=100)
+    reference_min: float | None = None
+    reference_max: float | None = None
+    status: str | None = Field(default=None, max_length=100)
+    excluded: bool = False
+    source_index: int | None = Field(default=None, ge=0)
+
+
+class UpdateLabReviewResultsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    results: list[LabReviewCorrectionInput] = Field(min_length=1, max_length=500)
+
+
+class UpdateLabReviewResultsResponse(BaseModel):
+    success: bool = True
+    document_id: UUID
+    extraction: StructuredExtractionData

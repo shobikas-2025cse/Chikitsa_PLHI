@@ -5,6 +5,7 @@ import {
   BotMessageSquare,
   CalendarClock,
   FileUp,
+  FolderOpen,
   GitCompareArrows,
   HeartPulse,
   LineChart,
@@ -35,8 +36,14 @@ const healthIntelligenceNavItems: NavItem[] = [
   {
     to: '/health/documents/new',
     label: 'Upload Document',
-    description: 'Review extracted PDF results',
+    description: 'Upload PDF or image reports',
     icon: FileUp,
+  },
+  {
+    to: '/health/documents',
+    label: 'Document Library',
+    description: 'Uploaded files & statuses',
+    icon: FolderOpen,
   },
   {
     to: '/health/timeline',

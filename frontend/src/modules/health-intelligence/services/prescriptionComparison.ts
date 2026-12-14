@@ -3,6 +3,7 @@ import { apiClient } from '../../../services/apiClient';
 export interface ConfirmedPrescriptionSummary {
   id: string;
   file_name: string | null;
+  display_name?: string | null;
   report_date: string | null;
   items: Array<{ id: string; medicine_name: string; dosage: string | null; frequency: string | null; duration: string | null; instructions: string | null }>;
 }
@@ -22,8 +23,8 @@ export interface PrescriptionComparisonRow {
 }
 
 export interface PrescriptionComparisonResponse {
-  previous_prescription: { id: string; file_name: string | null; report_date: string | null };
-  latest_prescription: { id: string; file_name: string | null; report_date: string | null };
+  previous_prescription: { id: string; file_name: string | null; display_name?: string | null; report_date: string | null };
+  latest_prescription: { id: string; file_name: string | null; display_name?: string | null; report_date: string | null };
   comparisons: PrescriptionComparisonRow[];
   count: number;
 }

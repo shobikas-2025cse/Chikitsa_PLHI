@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   AlertCircle,
@@ -19,11 +19,18 @@ import {
   extractApiErrorMessage,
   fetchReportComparison,
   isUnauthenticatedError,
-  type ComparisonKind,
   type ComparisonRow,
-  type ComparisonValueSide,
   type TimelineReport,
 } from '../services/healthIntelligenceService';
+import {
+  formatComparisonCell,
+  formatComparisonDifference,
+  formatRowReferenceRange,
+  getValueChangeDisplay,
+  isComparableLabReport,
+  orderReportsChronologically,
+  type ValueChangeTone,
+} from '../services/reportComparison';
 import { formatReportDate } from './recordDisplayUtils';
 
 interface ReportComparisonFeatureProps {
@@ -31,204 +38,205 @@ interface ReportComparisonFeatureProps {
 }
 
 function reportOptionLabel(report: TimelineReport): string {
-  return `${report.documentName} · ${report.documentType || 'Type unavailable'} · ${formatReportDate(report.reportDate)}`;
-}
-
-function formatSideValue(item: ComparisonValueSide | undefined): string {
-  if (!item) return 'Not recorded';
-  return `${item.value ?? 'Value unavailable'}${item.unit ? ` ${item.unit}` : ''}`;
-}
-
-function formatSideRange(item: ComparisonValueSide | undefined): string {
-  if (!item) return 'Not recorded';
-  const { reference_min: min, reference_max: max } = item;
-  if (min == null && max == null) return 'Not provided';
-  if (min == null) return `≤ ${max}`;
-  if (max == null) return `≥ ${min}`;
-  return `${min} – ${max}`;
-}
-
-function kindBadgeLabel(kind: ComparisonKind): string {
-  switch (kind) {
-    case 'matched':
-      return 'Matched test';
-    case 'unit_mismatch':
-      return 'Incompatible units · not compared';
-    case 'previous_only':
-      return 'Unmatched · only in previous report';
-    case 'latest_only':
-      return 'Unmatched · only in latest report';
-    case 'ambiguous':
-      return 'Ambiguous · multiple results';
-  }
-}
-
-function formatMatchedChange(row: ComparisonRow): {
-  label: string;
-  icon: typeof Minus;
-} {
-  if (row.difference === null) {
-    return { label: 'Matched · numeric difference unavailable', icon: Minus };
-  }
-  if (row.difference === 0) {
-    return { label: 'Unchanged (0)', icon: Minus };
-  }
-  const unit = row.latest[0]?.unit ?? row.previous[0]?.unit ?? '';
-  const sign = row.difference > 0 ? '+' : '';
-  const diffRounded = Number(row.difference.toPrecision(12));
-  const pct =
-    row.percentage_change !== null
-      ? ` (${row.percentage_change > 0 ? '+' : ''}${row.percentage_change.toFixed(1)}%)`
+  const originalPart =
+    report.originalFileName && report.originalFileName !== report.documentName
+      ? ` (${report.originalFileName})`
       : '';
-
-  return row.difference > 0
-    ? {
-        label: `Increased by ${sign}${diffRounded}${unit ? ` ${unit}` : ''}${pct}`,
-        icon: ArrowUpRight,
-      }
-    : {
-        label: `Decreased by ${diffRounded}${unit ? ` ${unit}` : ''}${pct}`,
-        icon: ArrowDownRight,
-      };
+  return `${report.documentName}${originalPart} · ${report.documentType || 'Lab report'} · ${formatReportDate(report.reportDate)}`;
 }
 
-function ResultSide({
-  label,
-  side,
-  reportDate,
-}: {
-  label: string;
-  side: ComparisonValueSide | undefined;
-  reportDate?: string;
-}) {
+const VALUE_CHANGE_STYLES: Record<
+  ValueChangeTone,
+  { badge: string; iconClass: string }
+> = {
+  increased: {
+    badge: 'border-sky-200 bg-sky-50 text-sky-900',
+    iconClass: 'text-sky-700',
+  },
+  decreased: {
+    badge: 'border-indigo-200 bg-indigo-50 text-indigo-900',
+    iconClass: 'text-indigo-700',
+  },
+  unchanged: {
+    badge: 'border-[#D4E4DC] bg-[#F7F8F4] text-[#52645C]',
+    iconClass: 'text-[#52645C]',
+  },
+  warning: {
+    badge: 'border-amber-200 bg-amber-50 text-amber-900',
+    iconClass: 'text-amber-700',
+  },
+  muted: {
+    badge: 'border-[#E5E9E5] bg-[#F7F8F4] text-[#78847E]',
+    iconClass: 'text-[#78847E]',
+  },
+};
+
+function ValueChangeBadge({ row }: { row: ComparisonRow }) {
+  const display = getValueChangeDisplay(row);
+  const style = VALUE_CHANGE_STYLES[display.tone];
+  const Icon =
+    display.tone === 'increased'
+      ? ArrowUpRight
+      : display.tone === 'decreased'
+        ? ArrowDownRight
+        : display.tone === 'warning'
+          ? AlertCircle
+          : Minus;
+
   return (
-    <div className="rounded-lg border border-[#E5E9E5] bg-[#F7F8F4] p-3">
-      <p className="text-[11px] font-semibold tracking-wide text-[#78847E] uppercase">
-        {label}
-      </p>
-      {side ? (
-        <>
-          {reportDate ? <p className="mt-1 text-xs text-[#78847E]">Report date: {formatReportDate(reportDate)}</p> : null}
-          <p className="mt-1 text-sm font-semibold text-[#283A35]">
-            {formatSideValue(side)}
-          </p>
-          <p className="mt-1 text-xs text-[#78847E]">
-            Reference: {formatSideRange(side)}
-          </p>
-          <p className="mt-0.5 text-xs text-[#78847E]">
-            Status: {side.status || 'Not provided'}
-          </p>
-        </>
-      ) : (
-        <p className="mt-1 text-sm text-[#78847E]">Not recorded</p>
-      )}
-    </div>
+    <span
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${style.badge}`}
+    >
+      <Icon className={`h-3.5 w-3.5 shrink-0 ${style.iconClass}`} aria-hidden="true" />
+      <span>{display.label}</span>
+    </span>
   );
 }
 
-function ComparisonRowCard({ row }: { row: ComparisonRow }) {
-  const previous = row.previous.length === 1 ? row.previous[0] : undefined;
-  const latest = row.latest.length === 1 ? row.latest[0] : undefined;
-  const isMatched = row.kind === 'matched';
-  const matchedMeta = isMatched ? formatMatchedChange(row) : null;
-  const BadgeIcon = matchedMeta?.icon ?? AlertCircle;
+function ComparisonTableRow({ row }: { row: ComparisonRow }) {
+  const report1Cell = formatComparisonCell(
+    row.previous,
+    row.kind === 'latest_only'
+  );
+  const report2Cell = formatComparisonCell(
+    row.latest,
+    row.kind === 'previous_only'
+  );
+  const differenceDisplay = formatComparisonDifference(row);
+  const referenceRange = formatRowReferenceRange(row);
 
   return (
-    <article className="rounded-xl border border-[#E5E9E5] bg-[#FFFFFF] p-4 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <h3 className="text-sm font-semibold text-[#283A35]">
-          {row.test_name}
-        </h3>
+    <tr className="transition-colors hover:bg-[#F7F8F4]/60">
+      <td className="px-4 py-3.5 align-top">
+        <div className="font-semibold text-[#283A35]">{row.test_name}</div>
+        {referenceRange ? (
+          <div className="mt-0.5 text-xs text-[#78847E]">{referenceRange}</div>
+        ) : null}
+        {row.warnings.length > 0 ? (
+          <div className="mt-1 space-y-0.5 text-xs text-amber-800">
+            {row.warnings.map((warning, idx) => (
+              <p key={idx}>{warning}</p>
+            ))}
+          </div>
+        ) : null}
+      </td>
+
+      <td className="px-4 py-3.5 align-top whitespace-nowrap">
         <span
-          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${
-            isMatched
-              ? 'border-[#D4E4DC] bg-[#E5EEE7] text-[#283A35]'
-              : 'border-amber-200 bg-amber-50 text-amber-900'
-          }`}
+          className={
+            report1Cell.isMissing
+              ? 'text-sm text-[#78847E]'
+              : 'font-medium text-[#283A35]'
+          }
         >
-          <BadgeIcon
-            className={`h-3.5 w-3.5 ${isMatched ? 'text-[#3F806F]' : 'text-amber-700'}`}
-            aria-hidden="true"
-          />
-          {matchedMeta ? matchedMeta.label : kindBadgeLabel(row.kind)}
+          {report1Cell.primary}
         </span>
-      </div>
-
-      {row.kind === 'unit_mismatch' ? (
-        <p className="mt-2 text-xs text-[#78847E]">
-          Units differ between the selected reports ({previous?.unit || 'missing'} vs.{' '}
-          {latest?.unit || 'missing'}), so no unit conversion or numeric difference was computed.
-        </p>
-      ) : null}
-
-      {row.kind === 'ambiguous' ? (
-        <p className="mt-2 text-xs text-[#78847E]">
-          This test appears more than once in at least one report, so entries were
-          left unmatched to avoid an unreliable comparison.
-        </p>
-      ) : null}
-
-      {row.explanation ? (
-        <p className="mt-3 rounded-lg bg-[#F7F8F4] p-3 text-sm text-[#283A35]">{row.explanation}</p>
-      ) : null}
-      {row.warnings.length > 0 ? (
-        <ul className="mt-2 list-disc pl-5 text-xs text-amber-800">
-          {row.warnings.map((warning, index) => <li key={index}>{warning}</li>)}
-        </ul>
-      ) : null}
-      <p className="mt-2 break-all text-[11px] text-[#78847E]">
-        Source documents: {row.previous_document_id} · {row.latest_document_id}
-      </p>
-
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <ResultSide label="Previous report" side={previous} reportDate={row.previous_report_date} />
-        <ResultSide label="Latest report" side={latest} reportDate={row.latest_report_date} />
-      </div>
-
-      {row.kind === 'ambiguous' ? (
-        <div className="mt-3 grid gap-3 text-xs text-[#78847E] sm:grid-cols-2">
-          <div>
-            <p className="mb-1 font-medium text-[#283A35]">Previous results</p>
-            {row.previous.map((item, idx) => (
-              <p key={`prev-${idx}`}>
-                {formatSideValue(item)} · {item.status || 'Status unavailable'}
-              </p>
-            ))}
+        {report1Cell.isDuplicate ? (
+          <div className="mt-0.5 text-xs text-amber-800">
+            Duplicate entries — review required
           </div>
-          <div>
-            <p className="mb-1 font-medium text-[#283A35]">Latest results</p>
-            {row.latest.map((item, idx) => (
-              <p key={`lat-${idx}`}>
-                {formatSideValue(item)} · {item.status || 'Status unavailable'}
-              </p>
-            ))}
+        ) : null}
+        {report1Cell.status ? (
+          <div className="mt-0.5 text-xs text-[#78847E]">
+            Status: {report1Cell.status}
           </div>
+        ) : null}
+      </td>
+
+      <td className="px-4 py-3.5 align-top whitespace-nowrap">
+        <span
+          className={
+            report2Cell.isMissing
+              ? 'text-sm text-[#78847E]'
+              : 'font-medium text-[#283A35]'
+          }
+        >
+          {report2Cell.primary}
+        </span>
+        {report2Cell.isDuplicate ? (
+          <div className="mt-0.5 text-xs text-amber-800">
+            Duplicate entries — review required
+          </div>
+        ) : null}
+        {report2Cell.status ? (
+          <div className="mt-0.5 text-xs text-[#78847E]">
+            Status: {report2Cell.status}
+          </div>
+        ) : null}
+      </td>
+
+      <td className="px-4 py-3.5 align-top whitespace-nowrap">
+        <div
+          className={
+            row.kind === 'matched' && row.difference !== null
+              ? 'font-semibold text-[#283A35]'
+              : 'text-sm text-[#78847E]'
+          }
+        >
+          {differenceDisplay.primary}
         </div>
-      ) : null}
-    </article>
+        {differenceDisplay.percentage ? (
+          <div className="mt-0.5 text-xs text-[#78847E]">
+            ({differenceDisplay.percentage})
+          </div>
+        ) : null}
+        {differenceDisplay.note ? (
+          <div className="mt-0.5 text-xs text-[#78847E]">
+            {differenceDisplay.note}
+          </div>
+        ) : null}
+      </td>
+
+      <td className="px-4 py-3.5 align-top">
+        <ValueChangeBadge row={row} />
+      </td>
+    </tr>
   );
 }
 
 export function ReportComparisonFeature({
   reports,
 }: ReportComparisonFeatureProps) {
-  const datedReports = useMemo(
-    () => reports.filter((report) => Boolean(report.reportDate)),
+  const comparableLabReports = useMemo(
+    () => reports.filter(isComparableLabReport),
     [reports]
   );
-  const undatedReportCount = reports.length - datedReports.length;
+  const undatedLabCount = useMemo(
+    () =>
+      reports.filter(
+        (report) =>
+          !report.reportDate &&
+          (!report.documentType ||
+            ['lab', 'lab_report'].includes(report.documentType.trim().toLowerCase()))
+      ).length,
+    [reports]
+  );
 
-  const [latestId, setLatestId] = useState(datedReports[0]?.id ?? '');
-  const [previousId, setPreviousId] = useState(datedReports[1]?.id ?? '');
+  const [firstReportId, setFirstReportId] = useState(
+    comparableLabReports[1]?.id ?? ''
+  );
+  const [secondReportId, setSecondReportId] = useState(
+    comparableLabReports[0]?.id ?? ''
+  );
   const [selectionError, setSelectionError] = useState('');
   const [submittedPair, setSubmittedPair] = useState<{
     previousId: string;
     latestId: string;
   } | null>(null);
 
-  const latest = datedReports.find((report) => report.id === latestId) ?? null;
-  const previous =
-    datedReports.find((report) => report.id === previousId) ?? null;
+  useEffect(() => {
+    if (comparableLabReports.length < 2) return;
+    const validIds = new Set(comparableLabReports.map((r) => r.id));
+    if (!validIds.has(firstReportId) || !validIds.has(secondReportId)) {
+      setFirstReportId(comparableLabReports[1]?.id ?? '');
+      setSecondReportId(comparableLabReports[0]?.id ?? '');
+    }
+  }, [comparableLabReports, firstReportId, secondReportId]);
+
+  const firstReport =
+    comparableLabReports.find((report) => report.id === firstReportId) ?? null;
+  const secondReport =
+    comparableLabReports.find((report) => report.id === secondReportId) ?? null;
 
   const comparisonQuery = useQuery({
     queryKey: [
@@ -246,39 +254,42 @@ export function ReportComparisonFeature({
   });
 
   const canCompare =
-    datedReports.length >= 2 &&
-    Boolean(previous) &&
-    Boolean(latest) &&
-    previous?.id !== latest?.id;
+    comparableLabReports.length >= 2 &&
+    Boolean(firstReport) &&
+    Boolean(secondReport) &&
+    firstReport?.id !== secondReport?.id;
 
   const handleCompare = () => {
-    if (!canCompare || !previous || !latest) return;
-    const prevDate = previous.reportDate?.slice(0, 10) ?? '';
-    const latDate = latest.reportDate?.slice(0, 10) ?? '';
-    if (!prevDate || !latDate) {
+    if (!firstReport || !secondReport) {
+      setSelectionError('Select two confirmed laboratory reports to compare.');
+      return;
+    }
+    if (firstReport.id === secondReport.id) {
+      setSelectionError('Choose two distinct reports to compare.');
+      return;
+    }
+    if (!firstReport.reportDate || !secondReport.reportDate) {
       setSelectionError(
         'Both selected reports need a report date to compare chronologically.'
       );
       return;
     }
-    if (prevDate > latDate) {
-      setSelectionError(
-        'The previous report date must be on or before the latest report date.'
-      );
-      return;
-    }
+    const { older, newer } = orderReportsChronologically(
+      firstReport,
+      secondReport
+    );
     setSelectionError('');
-    setSubmittedPair({ previousId: previous.id, latestId: latest.id });
+    setSubmittedPair({ previousId: older.id, latestId: newer.id });
   };
 
-  if (datedReports.length < 2) {
+  if (comparableLabReports.length < 2) {
     return (
       <EmptyState
-        title="Two dated verified reports are needed"
+        title="Two confirmed dated reports are needed"
         description={
-          undatedReportCount > 0
-            ? `${undatedReportCount} verified report${undatedReportCount === 1 ? " has" : "s have"} no report date. In Health Timeline, enter the date printed on each report; once two reports are dated, select Compare again.`
-            : "At least two verified laboratory reports with report dates are required before you can compare a previous and latest report."
+          undatedLabCount > 0
+            ? `${undatedLabCount} verified laboratory report${undatedLabCount === 1 ? ' has' : 's have'} no report date. In Health Timeline, enter the date printed on each report; once at least two confirmed reports are dated, return here to compare.`
+            : 'At least two confirmed laboratory reports with report dates are required before you can compare results.'
         }
       />
     );
@@ -294,12 +305,13 @@ export function ReportComparisonFeature({
               aria-hidden="true"
             />
             <h2 className="text-base font-semibold text-[#283A35]">
-              Compare verified reports
+              Compare verified laboratory reports
             </h2>
           </div>
           <p className="mt-1 text-sm text-[#78847E]">
-            Differences are computed on the backend from verified records only and
-            describe numeric changes without clinical interpretation.
+            Select any two confirmed reports. The older report is placed in Report 1
+            and the newer report in Report 2. Differences are computed from verified
+            records without clinical interpretation.
           </p>
         </div>
 
@@ -309,18 +321,18 @@ export function ReportComparisonFeature({
               htmlFor="previous-report-select"
               className="mb-1.5 block text-xs font-semibold text-[#283A35]"
             >
-              Previous report
+              First report
             </label>
             <select
               id="previous-report-select"
-              value={previousId}
+              value={firstReportId}
               onChange={(event) => {
-                setPreviousId(event.target.value);
+                setFirstReportId(event.target.value);
                 setSelectionError('');
               }}
               className="w-full rounded-lg border border-[#E5E9E5] bg-[#FFFFFF] px-3 py-2.5 text-sm text-[#283A35] focus:border-[#3F806F] focus:outline-none focus:ring-2 focus:ring-[#3F806F]/20"
             >
-              {datedReports.map((report) => (
+              {comparableLabReports.map((report) => (
                 <option key={report.id} value={report.id}>
                   {reportOptionLabel(report)}
                 </option>
@@ -333,18 +345,18 @@ export function ReportComparisonFeature({
               htmlFor="latest-report-select"
               className="mb-1.5 block text-xs font-semibold text-[#283A35]"
             >
-              Latest report
+              Second report
             </label>
             <select
               id="latest-report-select"
-              value={latestId}
+              value={secondReportId}
               onChange={(event) => {
-                setLatestId(event.target.value);
+                setSecondReportId(event.target.value);
                 setSelectionError('');
               }}
               className="w-full rounded-lg border border-[#E5E9E5] bg-[#FFFFFF] px-3 py-2.5 text-sm text-[#283A35] focus:border-[#3F806F] focus:outline-none focus:ring-2 focus:ring-[#3F806F]/20"
             >
-              {datedReports.map((report) => (
+              {comparableLabReports.map((report) => (
                 <option key={report.id} value={report.id}>
                   {reportOptionLabel(report)}
                 </option>
@@ -363,7 +375,7 @@ export function ReportComparisonFeature({
             <GitCompareArrows className="h-4 w-4" aria-hidden="true" />
             Compare Reports
           </button>
-          {previous?.id === latest?.id ? (
+          {firstReport?.id === secondReport?.id ? (
             <p className="text-xs text-[#78847E]">
               Choose two distinct reports to compare.
             </p>
@@ -400,11 +412,11 @@ export function ReportComparisonFeature({
             {[
               {
                 doc: comparisonQuery.data.previous_document,
-                label: 'Previous report',
+                label: `Report 1 (${formatReportDate(comparisonQuery.data.previous_document.report_date)})`,
               },
               {
                 doc: comparisonQuery.data.latest_document,
-                label: 'Latest report',
+                label: `Report 2 (${formatReportDate(comparisonQuery.data.latest_document.report_date)})`,
               },
             ].map(({ doc, label }) => (
               <Card key={doc.id} className="space-y-2 bg-[#F7F8F4]/70">
@@ -415,10 +427,15 @@ export function ReportComparisonFeature({
                   <StatusBadge status="verified" />
                 </div>
                 <p className="break-words text-sm font-semibold text-[#283A35]">
-                  {doc.file_name || 'Unnamed document'}
+                  {doc.display_name || doc.file_name || 'Unnamed document'}
                 </p>
+                {doc.file_name ? (
+                  <p className="break-all text-xs text-[#52645C]">
+                    Original file: {doc.file_name}
+                  </p>
+                ) : null}
                 <p className="text-xs text-[#78847E]">
-                  {doc.document_type || 'Document type unavailable'} ·{' '}
+                  {doc.document_type || 'Lab report'} ·{' '}
                   {formatReportDate(doc.report_date)}
                 </p>
               </Card>
@@ -431,16 +448,71 @@ export function ReportComparisonFeature({
               description="Neither selected report contains verified test measurements."
             />
           ) : (
-            <section
-              aria-label="Report comparison results"
-              className="space-y-3"
-            >
-              <h3 className="text-sm font-semibold text-[#283A35]">
-                Comparison rows ({comparisonQuery.data.count})
-              </h3>
-              {comparisonQuery.data.comparisons.map((row, idx) => (
-                <ComparisonRowCard key={`${row.test_name}-${idx}`} row={row} />
-              ))}
+            <section aria-label="Report comparison table" className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[#283A35]">
+                  Comparison table ({comparisonQuery.data.count})
+                </h3>
+                <p className="text-xs text-[#78847E]">
+                  Difference = Report 2 − Report 1
+                </p>
+              </div>
+              <Card padding="none" className="overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-[#E5E9E5] text-left text-sm">
+                    <thead className="bg-[#F7F8F4]">
+                      <tr>
+                        <th
+                          scope="col"
+                          className="px-4 py-3 text-xs font-semibold tracking-wide text-[#52645C] uppercase"
+                        >
+                          Component
+                        </th>
+                        <th
+                          scope="col"
+                          className="px-4 py-3 text-xs font-semibold tracking-wide text-[#52645C] uppercase whitespace-nowrap"
+                        >
+                          Report 1 (
+                          {formatReportDate(
+                            comparisonQuery.data.previous_document.report_date
+                          )}
+                          )
+                        </th>
+                        <th
+                          scope="col"
+                          className="px-4 py-3 text-xs font-semibold tracking-wide text-[#52645C] uppercase whitespace-nowrap"
+                        >
+                          Report 2 (
+                          {formatReportDate(
+                            comparisonQuery.data.latest_document.report_date
+                          )}
+                          )
+                        </th>
+                        <th
+                          scope="col"
+                          className="px-4 py-3 text-xs font-semibold tracking-wide text-[#52645C] uppercase whitespace-nowrap"
+                        >
+                          Difference in reports
+                        </th>
+                        <th
+                          scope="col"
+                          className="px-4 py-3 text-xs font-semibold tracking-wide text-[#52645C] uppercase whitespace-nowrap"
+                        >
+                          Value change
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E5E9E5] bg-[#FFFFFF]">
+                      {comparisonQuery.data.comparisons.map((row, idx) => (
+                        <ComparisonTableRow
+                          key={`${row.test_name}-${idx}`}
+                          row={row}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
             </section>
           )}
         </>

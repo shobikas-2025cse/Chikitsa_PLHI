@@ -9,6 +9,10 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from backend.services.document_naming import (
+    execute_with_optional_display_name,
+    resolve_document_display_name,
+)
 from backend.services.health_timeline_service import ID_BATCH_SIZE, _chunks, _fetch_all_pages
 
 FIELDS = ("dosage", "frequency", "duration", "instructions")
@@ -56,12 +60,22 @@ class PrescriptionComparisonService:
                 return []
             documents: list[dict[str, Any]] = []
             for batch in _chunks(profile_ids, ID_BATCH_SIZE):
-                documents.extend(_fetch_all_pages(
-                    lambda batch=batch: client.table("medical_documents")
-                    .select("id, profile_id, document_type, file_name, report_date, extraction_status, extracted_data", count="exact")
-                    .in_("profile_id", batch).eq("document_type", "prescription")
-                    .eq("extraction_status", "confirmed")
-                ))
+                documents.extend(
+                    execute_with_optional_display_name(
+                        lambda batch=batch: _fetch_all_pages(
+                            lambda batch=batch: client.table("medical_documents")
+                            .select("id, profile_id, document_type, file_name, display_name, report_date, extraction_status, extracted_data", count="exact")
+                            .in_("profile_id", batch).eq("document_type", "prescription")
+                            .eq("extraction_status", "confirmed")
+                        ),
+                        lambda batch=batch: _fetch_all_pages(
+                            lambda batch=batch: client.table("medical_documents")
+                            .select("id, profile_id, document_type, file_name, report_date, extraction_status, extracted_data", count="exact")
+                            .in_("profile_id", batch).eq("document_type", "prescription")
+                            .eq("extraction_status", "confirmed")
+                        ),
+                    )
+                )
             documents = [doc for doc in documents if PrescriptionComparisonService._is_confirmed_document(doc)]
             return PrescriptionComparisonService._attach_items(client, documents)
         except Exception as exc:
@@ -80,11 +94,20 @@ class PrescriptionComparisonService:
                 raise HTTPException(status_code=404, detail="Prescription not found")
             documents: list[dict[str, Any]] = []
             for batch in _chunks(profile_ids, ID_BATCH_SIZE):
-                documents.extend(_fetch_all_pages(
-                    lambda batch=batch: client.table("medical_documents")
-                    .select("id, profile_id, document_type, file_name, report_date, extraction_status, extracted_data", count="exact")
-                    .in_("profile_id", batch).in_("id", selected)
-                ))
+                documents.extend(
+                    execute_with_optional_display_name(
+                        lambda batch=batch: _fetch_all_pages(
+                            lambda batch=batch: client.table("medical_documents")
+                            .select("id, profile_id, document_type, file_name, display_name, report_date, extraction_status, extracted_data", count="exact")
+                            .in_("profile_id", batch).in_("id", selected)
+                        ),
+                        lambda batch=batch: _fetch_all_pages(
+                            lambda batch=batch: client.table("medical_documents")
+                            .select("id, profile_id, document_type, file_name, report_date, extraction_status, extracted_data", count="exact")
+                            .in_("profile_id", batch).in_("id", selected)
+                        ),
+                    )
+                )
         except HTTPException:
             raise
         except Exception as exc:
@@ -139,7 +162,9 @@ class PrescriptionComparisonService:
     @staticmethod
     def _source(document: dict[str, Any]) -> dict[str, Any]:
         return {
-            "id": str(document["id"]), "file_name": document.get("file_name"),
+            "id": str(document["id"]),
+            "file_name": document.get("file_name"),
+            "display_name": resolve_document_display_name(document),
             "report_date": document.get("report_date"),
         }
 

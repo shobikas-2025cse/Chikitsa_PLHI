@@ -1,7 +1,7 @@
-﻿from pathlib import Path
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
 
 from backend.dependencies.auth import get_authenticated_user, get_current_user_supabase_client
@@ -16,6 +16,9 @@ from backend.services.ai_extraction_service import (
     extract_structured_medical_data,
 )
 from backend.schemas.documents import (
+    DocumentDetailResponse,
+    DocumentListResponse,
+    DocumentRecoveryResponse,
     PdfExtractionData,
     PdfExtractionResponse,
     StructuredExtractionResponse,
@@ -27,16 +30,28 @@ from backend.schemas.documents import (
     PrescriptionRejectionResponse,
     SaveDocumentReportDateRequest,
     SaveDocumentReportDateResponse,
+    UpdateDocumentDisplayNameRequest,
+    UpdateDocumentDisplayNameResponse,
+    UpdateLabReviewResultsRequest,
+    UpdateLabReviewResultsResponse,
 )
+from backend.services.document_naming import sanitize_original_filename
 from backend.services.document_persistence_service import (
+    DOCUMENT_TYPES,
     PersistenceError,
     confirm_document,
     confirm_prescription_document,
     get_pending_document_for_retry,
+    get_user_document_detail,
+    get_user_document_file,
+    list_user_documents,
+    recover_user_document,
     reject_prescription_document,
     save_document_report_date,
     persist_document,
+    update_document_display_name,
     update_document_extraction,
+    update_lab_review_results,
     require_owned_profile,
     validate_confirmation_matches_extraction,
     validate_document,
@@ -98,8 +113,7 @@ async def _read_bounded_upload(file: UploadFile, max_bytes: int) -> bytes:
 
 
 async def _extract_pdf_from_upload(file: UploadFile) -> PdfExtractionData:
-    raw_filename = (file.filename or "").strip()
-    safe_filename = Path(raw_filename).name if raw_filename else "document.pdf"
+    safe_filename = sanitize_original_filename(file.filename, default="document.pdf")
 
     if not safe_filename.lower().endswith(".pdf"):
         await file.close()
@@ -144,7 +158,7 @@ async def _extract_document_from_upload(
     file: UploadFile,
 ) -> tuple[bytes, str, str, PdfExtractionData]:
     """Validate a supported document and dispatch PDF text or raster OCR."""
-    filename = Path((file.filename or "").strip()).name or "document"
+    filename = sanitize_original_filename(file.filename, default="document")
     content_type = (file.content_type or "").split(";")[0].strip().lower()
     try:
         document_bytes = await _read_bounded_upload(file, MAX_PDF_UPLOAD_BYTES)
@@ -156,7 +170,7 @@ async def _extract_document_from_upload(
             image_array = await run_in_threadpool(decode_image, document_bytes, filename)
             extracted = await run_in_threadpool(extract_text_from_image, image_array, filename)
         return document_bytes, normalized_type, extension, extracted
-    except PdfPayloadTooLargeError as exc:
+    except (PdfPayloadTooLargeError, OverflowError) as exc:
         raise HTTPException(status_code=413, detail="Document exceeds the 10 MB upload limit.") from exc
     except (PdfValidationError, ImageValidationError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -184,6 +198,7 @@ def _reviewable_empty_extraction(
         ocr_required_pages=[page.page_number for page in extraction_data.pages if page.ocr_required],
         ocr_failed_pages=failed_pages,
         extracted_fields=ExtractedMedicalFields(),
+        display_name=extraction_data.filename,
         warnings=[warning],
     )
 
@@ -312,7 +327,7 @@ async def upload_and_extract_document(
 
     filename = pdf_data.filename
 
-    # STEP 1: Save the original PDF before calling Gemini.
+    # STEP 1: Save the original document before calling Gemini.
     try:
         document_id, storage_path = await run_in_threadpool(
             persist_document,
@@ -325,6 +340,7 @@ async def upload_and_extract_document(
             content_type=content_type,
             file_extension=file_extension,
             document_id=document_id,
+            display_name=filename,
             extraction=None,
             extraction_status="pending",
         )
@@ -347,21 +363,24 @@ async def upload_and_extract_document(
             AiProviderError,
             AiResponseFormatError,
         ):
-            # Keep the original PDF and its pending database row.
+            # Keep the original document and its pending database row.
             return PersistedDocumentResponse(
                 message=(
-                    "PDF saved successfully, but AI extraction is temporarily "
+                    "Document saved successfully, but AI extraction is temporarily "
                     "unavailable. The document has not been lost."
                 ),
                 document_id=document_id,
                 profile_id=profile_id,
                 storage_path=storage_path,
+                file_name=filename,
+                display_name=filename,
                 extraction_status="pending",
                 extraction=None,
             )
 
     # STEP 3: Save extraction and enable the existing review workflow.
     report_date = _extracted_report_date(extracted)
+    display_name = extracted.display_name or filename
     try:
         await run_in_threadpool(
             update_document_extraction,
@@ -369,17 +388,20 @@ async def upload_and_extract_document(
             document_id=document_id,
             extraction=extracted.model_dump(mode="json"),
             report_date=report_date,
+            display_name=display_name,
         )
     except PersistenceError:
-        # The PDF remains safely stored with pending status.
+        # The document remains safely stored with pending status.
         return PersistedDocumentResponse(
             message=(
-                "PDF saved successfully, but extraction results could not "
+                "Document saved successfully, but extraction results could not "
                 "be saved. The document remains pending."
             ),
             document_id=document_id,
             profile_id=profile_id,
             storage_path=storage_path,
+            file_name=filename,
+            display_name=filename,
             extraction_status="pending",
             extraction=None,
         )
@@ -389,10 +411,112 @@ async def upload_and_extract_document(
         document_id=document_id,
         profile_id=profile_id,
         storage_path=storage_path,
+        file_name=filename,
+        display_name=display_name,
         report_date=report_date,
         extraction_status="pending_confirmation",
         extraction=extracted,
     )
+
+
+@router.get("", response_model=DocumentListResponse)
+def list_documents(
+    user: Annotated[dict, Depends(get_authenticated_user)],
+    supabase: Annotated[object, Depends(get_current_user_supabase_client)],
+    profile_id: UUID | None = Query(default=None),
+) -> DocumentListResponse:
+    """List uploaded medical documents for the authenticated user's owned profiles."""
+    try:
+        result = list_user_documents(supabase, user_id=user["id"], profile_id=profile_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return DocumentListResponse(**result)
+
+
+@router.get("/{document_id}", response_model=DocumentDetailResponse)
+def get_document_detail(
+    document_id: UUID,
+    user: Annotated[dict, Depends(get_authenticated_user)],
+    supabase: Annotated[object, Depends(get_current_user_supabase_client)],
+) -> DocumentDetailResponse:
+    """Return full lifecycle metadata, extracted payload, and verified records for an owned document."""
+    try:
+        result = get_user_document_detail(supabase, document_id=document_id, user_id=user["id"])
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return DocumentDetailResponse(**result)
+
+
+@router.get("/{document_id}/file")
+async def download_document_file(
+    document_id: UUID,
+    user: Annotated[dict, Depends(get_authenticated_user)],
+    supabase: Annotated[object, Depends(get_current_user_supabase_client)],
+) -> Response:
+    """Stream the original private PDF or image file only to the authenticated owner."""
+    try:
+        file_bytes, content_type, safe_name = await run_in_threadpool(
+            get_user_document_file,
+            supabase,
+            document_id=document_id,
+            user_id=user["id"],
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return Response(
+        content=file_bytes,
+        media_type=content_type,
+        headers={
+            "Content-Disposition": f'inline; filename="{safe_name}"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+@router.post("/{document_id}/recover", response_model=DocumentRecoveryResponse)
+def recover_document(
+    document_id: UUID,
+    user: Annotated[dict, Depends(get_authenticated_user)],
+    supabase: Annotated[object, Depends(get_current_user_supabase_client)],
+) -> DocumentRecoveryResponse:
+    """Safely inspect and repair missing storage link or inconsistent document status."""
+    try:
+        result = recover_user_document(supabase, document_id=document_id, user_id=user["id"])
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return DocumentRecoveryResponse(**result)
+
+
+@router.patch("/{document_id}/display-name", response_model=UpdateDocumentDisplayNameResponse)
+def rename_document_display_name(
+    document_id: UUID,
+    body: UpdateDocumentDisplayNameRequest,
+    user: Annotated[dict, Depends(get_authenticated_user)],
+    supabase: Annotated[object, Depends(get_current_user_supabase_client)],
+) -> UpdateDocumentDisplayNameResponse:
+    """Update only the human-readable display_name on an owned document without modifying the original file."""
+    try:
+        result = update_document_display_name(
+            supabase,
+            document_id=document_id,
+            user_id=user["id"],
+            display_name=body.display_name,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Document not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return UpdateDocumentDisplayNameResponse(document_id=document_id, **result)
 
 
 @router.post(
@@ -404,7 +528,7 @@ async def retry_document_extraction(
     user: Annotated[dict, Depends(get_authenticated_user)],
     supabase: Annotated[object, Depends(get_current_user_supabase_client)],
 ) -> PersistedDocumentResponse:
-    """Retry extraction using the original PDF already saved in storage."""
+    """Retry extraction using the original document already saved in storage."""
     try:
         document, document_bytes = await run_in_threadpool(
             get_pending_document_for_retry,
@@ -420,28 +544,39 @@ async def retry_document_extraction(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     filename = document["file_name"]
+    expected_doc_type = DOCUMENT_TYPES.get(Path(filename).suffix.lower())
+    expected_mime = expected_doc_type[0] if expected_doc_type else None
 
     try:
         _, extension = validate_document(
             document_bytes,
-            "application/pdf",
+            expected_mime,
             filename,
         )
 
-        if extension != ".pdf":
-            raise ValueError("Only PDF retry is supported.")
-
-        pdf_data = await run_in_threadpool(
-            extract_text_from_pdf,
-            document_bytes,
-            filename,
-        )
-        pdf_data = await run_in_threadpool(
-            extract_ocr_text,
-            document_bytes,
-            pdf_data,
-        )
-    except (PdfValidationError, ValueError) as exc:
+        if extension == ".pdf":
+            pdf_data = await run_in_threadpool(
+                extract_text_from_pdf,
+                document_bytes,
+                filename,
+            )
+            pdf_data = await run_in_threadpool(
+                extract_ocr_text,
+                document_bytes,
+                pdf_data,
+            )
+        else:
+            image_array = await run_in_threadpool(
+                decode_image,
+                document_bytes,
+                filename,
+            )
+            pdf_data = await run_in_threadpool(
+                extract_text_from_image,
+                image_array,
+                filename,
+            )
+    except (PdfValidationError, ImageValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PdfExtractionError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -465,17 +600,20 @@ async def retry_document_extraction(
         ):
             return PersistedDocumentResponse(
                 message=(
-                    "The original PDF is still saved, but AI extraction "
+                    "The original document is still saved, but AI extraction "
                     "is temporarily unavailable. You can retry later."
                 ),
                 document_id=document_id,
                 profile_id=UUID(str(document["profile_id"])),
                 storage_path=document["storage_path"],
+                file_name=filename,
+                display_name=document.get("display_name") or filename,
                 extraction_status="pending",
                 extraction=None,
             )
 
     report_date = _extracted_report_date(extracted)
+    display_name = extracted.display_name or filename
     try:
         await run_in_threadpool(
             update_document_extraction,
@@ -483,6 +621,7 @@ async def retry_document_extraction(
             document_id=document_id,
             extraction=extracted.model_dump(mode="json"),
             report_date=report_date,
+            display_name=display_name,
         )
     except PersistenceError:
         return PersistedDocumentResponse(
@@ -490,6 +629,8 @@ async def retry_document_extraction(
             document_id=document_id,
             profile_id=UUID(str(document["profile_id"])),
             storage_path=document["storage_path"],
+            file_name=filename,
+            display_name=filename,
             extraction_status="pending",
             extraction=None,
         )
@@ -499,10 +640,39 @@ async def retry_document_extraction(
         document_id=document_id,
         profile_id=UUID(str(document["profile_id"])),
         storage_path=document["storage_path"],
+        file_name=filename,
+        display_name=display_name,
         report_date=report_date,
         extraction_status="pending_confirmation",
         extraction=extracted,
     )
+
+@router.patch("/{document_id}/lab-results", response_model=UpdateLabReviewResultsResponse)
+def save_lab_review_corrections(
+    document_id: UUID,
+    body: UpdateLabReviewResultsRequest,
+    user: Annotated[dict, Depends(get_authenticated_user)],
+    supabase: Annotated[object, Depends(get_current_user_supabase_client)],
+) -> UpdateLabReviewResultsResponse:
+    """Save user-corrected laboratory review rows while retaining original OCR evidence."""
+    try:
+        updated_extraction = update_lab_review_results(
+            supabase,
+            document_id=document_id,
+            user_id=user["id"],
+            results=[item.model_dump(mode="json") for item in body.results],
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Document not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except PersistenceError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return UpdateLabReviewResultsResponse(
+        document_id=document_id,
+        extraction=StructuredExtractionData.model_validate(updated_extraction),
+    )
+
 
 @router.post("/{document_id}/confirm", response_model=ConfirmDocumentResponse)
 def confirm_extracted_document(
@@ -513,9 +683,16 @@ def confirm_extracted_document(
 ) -> ConfirmDocumentResponse:
     try:
         records = [record.model_dump(mode="json") for record in body.records]
-        validate_confirmation_matches_extraction(
+        excluded_count = validate_confirmation_matches_extraction(
             supabase, user_id=user["id"], document_id=document_id, records=records,
         )
+        if excluded_count == -1:
+            return ConfirmDocumentResponse(
+                document_id=document_id,
+                status="already_confirmed",
+                records_inserted=0,
+                pending_excluded_count=0,
+            )
         result = confirm_document(
             supabase, document_id=document_id, records=records,
         )
@@ -525,7 +702,11 @@ def confirm_extracted_document(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PersistenceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return ConfirmDocumentResponse(document_id=document_id, **result)
+    return ConfirmDocumentResponse(
+        document_id=document_id,
+        pending_excluded_count=excluded_count if result.get("status") == "confirmed" else 0,
+        **result,
+    )
 
 
 @router.post(

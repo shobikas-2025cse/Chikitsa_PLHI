@@ -1,11 +1,15 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  SUPPORTED_DOCUMENT_ACCEPT,
+  classifyDraftValidation,
   createDocumentWorkflow,
   prescriptionHasConfirmableMedicationNames,
   refreshHealthIntelligence,
   toConfirmationRecords,
+  toLabReviewCorrectionsPayload,
   toLabReviewDrafts,
+  validateSelectedDocumentFile,
 } from "../src/modules/health-intelligence/services/documentWorkflow.ts";
 import { prescriptionComparisonEmptyMessage } from "../src/modules/health-intelligence/services/prescriptionComparisonUtils.ts";
 
@@ -121,7 +125,7 @@ test("upload sends authenticated workflow multipart contract and returns pending
   );
 });
 
-test("upload rejects non-PDF, invalid MIME type, and files larger than 10 MB before request", async () => {
+test("upload rejects unsupported files, empty files, invalid MIME types, and files larger than 10 MB before request", async () => {
   let calls = 0;
   const workflow = createDocumentWorkflow({
     post: async () => {
@@ -135,11 +139,35 @@ test("upload rejects non-PDF, invalid MIME type, and files larger than 10 MB bef
       "p",
       "lab_report",
     ),
-    /PDF/,
+    /PDF, JPG, JPEG, or PNG/,
+  );
+  await assert.rejects(
+    workflow.upload(
+      new File(["x"], "scan.webp", { type: "image/webp" }),
+      "p",
+      "lab_report",
+    ),
+    /PDF, JPG, JPEG, or PNG/,
+  );
+  await assert.rejects(
+    workflow.upload(
+      new File([], "empty.jpg", { type: "image/jpeg" }),
+      "p",
+      "lab_report",
+    ),
+    /empty/,
   );
   await assert.rejects(
     workflow.upload(
       new File(["%PDF"], "report.pdf", { type: "text/plain" }),
+      "p",
+      "lab_report",
+    ),
+    /match its extension/,
+  );
+  await assert.rejects(
+    workflow.upload(
+      new File(["img"], "scan.jpg", { type: "image/png" }),
       "p",
       "lab_report",
     ),
@@ -164,8 +192,8 @@ test("read-only review builds confirmation data from extracted values only", () 
     test_name: "Hemoglobin",
     value: 13.4,
     unit: "g/dL",
-    reference_min: null,
-    reference_max: null,
+    reference_min: 12,
+    reference_max: 16,
     status: null,
   });
   assert.equal("verified" in payload.records[0], false);
@@ -185,23 +213,54 @@ test("prescription with missing extracted medicine name is reviewed but cannot b
   assert.equal(prescriptionHasConfirmableMedicationNames(prescription), true);
 });
 
-test("upload rejects image documents before making a request", async () => {
-  let calls = 0;
-  const workflow = createDocumentWorkflow({
-    post: async () => {
-      calls += 1;
-      return { data: uploadResponse };
-    },
-  });
-  await assert.rejects(
-    workflow.upload(
-      new File(["image"], "scan.png", { type: "image/png" }),
-      "p",
-      "prescription",
-    ),
-    /PDF/,
+test("supported document accept attribute and validation cover PDF, JPG, JPEG, and PNG", () => {
+  for (const token of ["application/pdf", ".pdf", "image/jpeg", ".jpg", ".jpeg", "image/png", ".png"]) {
+    assert.ok(SUPPORTED_DOCUMENT_ACCEPT.includes(token), `Missing ${token} in accept attribute`);
+  }
+  assert.deepEqual(
+    validateSelectedDocumentFile(new File(["pdf"], "lab.pdf", { type: "application/pdf" })),
+    { extension: ".pdf", canonicalMime: "application/pdf", label: "PDF", isImage: false },
   );
-  assert.equal(calls, 0);
+  assert.deepEqual(
+    validateSelectedDocumentFile(new File(["jpg"], "lab.JPG", { type: "image/jpeg" })),
+    { extension: ".jpg", canonicalMime: "image/jpeg", label: "JPG", isImage: true },
+  );
+  assert.deepEqual(
+    validateSelectedDocumentFile(new File(["jpeg"], "lab.jpeg", { type: "image/jpg" })),
+    { extension: ".jpeg", canonicalMime: "image/jpeg", label: "JPEG", isImage: true },
+  );
+  assert.deepEqual(
+    validateSelectedDocumentFile(new File(["png"], "lab.png", { type: "image/png" })),
+    { extension: ".png", canonicalMime: "image/png", label: "PNG", isImage: true },
+  );
+});
+
+test("upload sends JPG, JPEG, and PNG documents through the same review workflow", async () => {
+  for (const [filename, mime, canonicalMime] of [
+    ["scan.jpg", "image/jpeg", "image/jpeg"],
+    ["scan.jpeg", "", "image/jpeg"],
+    ["scan.png", "image/png", "image/png"],
+  ]) {
+    let sentFile;
+    const workflow = createDocumentWorkflow({
+      async post(_url, data) {
+        sentFile = data.get("file");
+        return {
+          data: {
+            ...uploadResponse,
+            storage_path: `user-123/doc-123.${filename.split(".").pop()}`,
+            extraction: { ...extraction, filename },
+          },
+        };
+      },
+    });
+    const file = new File(["image-bytes"], filename, { type: mime });
+    const result = await workflow.upload(file, "profile-123", "lab_report");
+    assert.equal(sentFile.name, filename);
+    assert.equal(sentFile.type, canonicalMime);
+    assert.equal(result.extraction.filename, filename);
+    assert.equal(result.extraction.verification_status, "pending_user_confirmation");
+  }
 });
 
 test("retry extraction returns lab extraction for the same saved document without reupload", async () => {
@@ -520,6 +579,79 @@ test("dashboard refresh invalidates the health intelligence query family", async
     },
   });
   assert.deepEqual(invalidated, ["health-intelligence"]);
+});
+
+test("normalization separates H/L flags, OCR 0% artifact, textual findings, and allows 0.5 with missing unit/ref", () => {
+  const cbcExtraction = {
+    ...extraction,
+    extracted_fields: {
+      lab_results: [
+        { test_name: "CBC", parameter: "TOTAL WBC COUNT", result_value: "4800", unit: "cells/cumm", reference_range: "4000 - 11000", report_date: null, evidence_text: "TOTAL WBC COUNT 4800 cells/cumm", needs_review: false, review_reason: null },
+        { test_name: "CBC", parameter: "PCV", result_value: "40.9", unit: "0%", reference_range: "40 - 50", report_date: null, evidence_text: "PCV 40.9 0%", needs_review: false, review_reason: null },
+        { test_name: "CBC", parameter: "PLATELET COUNT", result_value: "105000 L", unit: "cells/cumm", reference_range: "150000 - 450000", report_date: null, evidence_text: "PLATELET COUNT 105000 L", needs_review: false, review_reason: null },
+        { test_name: "CBC", parameter: "NEUTROPHILS", result_value: "34.8 L 0%", unit: null, reference_range: "40 - 75", report_date: null, evidence_text: "NEUTROPHILS 34.8 L 0%", needs_review: false, review_reason: null },
+        { test_name: "CBC", parameter: "BASOPHIL", result_value: "0.5", unit: null, reference_range: null, report_date: null, evidence_text: "BASOPHIL 0.5", needs_review: false, review_reason: null },
+        { test_name: "Urine", parameter: "Ketones", result_value: "Not Present", unit: null, reference_range: null, report_date: null, evidence_text: "Ketones: Not Present", needs_review: false, review_reason: null },
+        { test_name: "Misc", parameter: "UNCLEAR", result_value: "???", unit: null, reference_range: null, report_date: null, evidence_text: "UNCLEAR ???", needs_review: true, review_reason: "Illegible" },
+      ],
+      medications: [],
+    },
+  };
+
+  const drafts = toLabReviewDrafts(cbcExtraction);
+  assert.equal(drafts[0].value, "4800");
+  assert.equal(drafts[1].value, "40.9");
+  assert.equal(drafts[1].unit, "%");
+  assert.match(drafts[1].normalization_warning, /0%/);
+  assert.equal(drafts[2].value, "105000");
+  assert.equal(drafts[2].status, "L");
+  assert.equal(drafts[3].value, "34.8");
+  assert.equal(drafts[3].status, "L");
+  assert.equal(drafts[3].unit, "%");
+  assert.equal(drafts[4].test_name, "BASOPHIL");
+  assert.equal(drafts[4].value, "0.5");
+  assert.equal(drafts[5].value, "");
+  assert.equal(drafts[5].status, "Not Present");
+
+  // Validate per-row statuses
+  const basoStatus = classifyDraftValidation(drafts[4]);
+  assert.equal(basoStatus.isValidForConfirmation, true);
+  assert.equal(basoStatus.hasMissingUnit, true);
+  assert.equal(basoStatus.hasMissingReferenceRange, true);
+
+  const unclearStatus = classifyDraftValidation(drafts[6]);
+  assert.equal(unclearStatus.hasInvalidValue, true);
+
+  // When UNCLEAR is still included, error identifies that exact row
+  const blocked = toConfirmationRecords(drafts);
+  assert.match(blocked.error, /UNCLEAR/);
+
+  // Excluding the 1 incomplete row lets all 6 valid rows (including BASOPHIL 0.5 and Not Present) confirm
+  drafts[6].excluded = true;
+  const ready = toConfirmationRecords(drafts);
+  assert.equal(ready.error, null);
+  assert.equal(ready.excludedCount, 1);
+  assert.equal(ready.records.length, 6);
+  assert.deepEqual(ready.records[4], {
+    test_name: "BASOPHIL",
+    value: 0.5,
+    unit: null,
+    reference_min: null,
+    reference_max: null,
+    status: null,
+  });
+  assert.deepEqual(ready.records[5], {
+    test_name: "Ketones",
+    value: null,
+    unit: null,
+    reference_min: null,
+    reference_max: null,
+    status: "Not Present",
+  });
+
+  const correctionsPayload = toLabReviewCorrectionsPayload(drafts);
+  assert.equal(correctionsPayload.length, 7);
+  assert.equal(correctionsPayload[6].excluded, true);
 });
 
 test("prescription comparison explains the empty confirmed-history state", () => {

@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 
 from backend.dependencies.auth import get_authenticated_user, get_current_user_supabase_client
+from backend.services.document_naming import resolve_document_display_name
 from backend.services.report_comparison_service import ReportComparisonService
 from backend.services.prescription_comparison_service import PrescriptionComparisonService
 
@@ -20,6 +21,7 @@ def list_confirmed_prescriptions(
         {
             "id": str(document["id"]),
             "file_name": document.get("file_name"),
+            "display_name": resolve_document_display_name(document),
             "report_date": document.get("report_date"),
             "items": document.get("items", []),
         }

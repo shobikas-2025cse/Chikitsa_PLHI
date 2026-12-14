@@ -313,6 +313,38 @@ class ReportComparisonEndpointTests(unittest.TestCase):
         self.assertEqual(row["difference"], 5)
         self.assertIsNone(row["percentage_change"])
 
+    def test_decreased_unchanged_and_single_report_components(self):
+        self.db.tables["health_records"] = [
+            {"id": "d1", "document_id": PREVIOUS, "test_name": "Cholesterol", "value": 210, "unit": "mg/dL", "verified": True},
+            {"id": "d2", "document_id": LATEST, "test_name": "Cholesterol", "value": 180, "unit": "mg/dL", "verified": True},
+            {"id": "u1", "document_id": PREVIOUS, "test_name": "Calcium", "value": 9.4, "unit": "mg/dL", "verified": True},
+            {"id": "u2", "document_id": LATEST, "test_name": "Calcium", "value": 9.4, "unit": "mg/dL", "verified": True},
+            {"id": "p1", "document_id": PREVIOUS, "test_name": "Vitamin D", "value": 24, "unit": "ng/mL", "verified": True},
+            {"id": "l1", "document_id": LATEST, "test_name": "Ferritin", "value": 55, "unit": "ng/mL", "verified": True},
+        ]
+        rows = {row["test_name"]: row for row in self.client.get(self.compare_url()).json()["comparisons"]}
+        self.assertEqual(rows["Cholesterol"]["kind"], "matched")
+        self.assertEqual(rows["Cholesterol"]["difference"], -30)
+        self.assertEqual(rows["Calcium"]["kind"], "matched")
+        self.assertEqual(rows["Calcium"]["difference"], 0)
+        self.assertEqual(rows["Vitamin D"]["kind"], "previous_only")
+        self.assertEqual(rows["Vitamin D"]["latest"], [])
+        self.assertIsNone(rows["Vitamin D"]["difference"])
+        self.assertEqual(rows["Ferritin"]["kind"], "latest_only")
+        self.assertEqual(rows["Ferritin"]["previous"], [])
+        self.assertIsNone(rows["Ferritin"]["difference"])
+
+    def test_neutrophils_and_neutrophil_percentage_match_conservatively(self):
+        self.db.tables["health_records"] = [
+            {"id": "n1", "document_id": PREVIOUS, "test_name": "Neutrophils", "value": 58, "unit": "%", "verified": True},
+            {"id": "n2", "document_id": LATEST, "test_name": "Neutrophil Percentage", "value": 62, "unit": "%", "verified": True},
+            {"id": "anc1", "document_id": PREVIOUS, "test_name": "Absolute Neutrophil Count", "value": 3.5, "unit": "10^3/uL", "verified": True},
+        ]
+        rows = {row["test_name"]: row for row in self.client.get(self.compare_url()).json()["comparisons"]}
+        self.assertEqual(rows["Neutrophils"]["kind"], "matched")
+        self.assertEqual(rows["Neutrophils"]["difference"], 4)
+        self.assertEqual(rows["Absolute Neutrophil Count"]["kind"], "previous_only")
+
 
 if __name__ == "__main__":
     unittest.main()

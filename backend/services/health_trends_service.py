@@ -5,6 +5,11 @@ from typing import Any, Callable
 
 from fastapi import HTTPException
 
+from backend.services.document_naming import (
+    execute_with_optional_display_name,
+    resolve_document_display_name,
+)
+
 
 PAGE_SIZE = 500
 ID_BATCH_SIZE = 100
@@ -79,10 +84,15 @@ class HealthTrendsService:
 
             documents: list[dict[str, Any]] = []
             for profile_batch in _chunks(profile_ids, ID_BATCH_SIZE):
-                def document_query(profile_batch=profile_batch):
+                def document_query(profile_batch=profile_batch, *, include_display_name: bool = True):
+                    fields = (
+                        "id, profile_id, file_name, display_name, document_type, report_date, extracted_data"
+                        if include_display_name
+                        else "id, profile_id, file_name, document_type, report_date, extracted_data"
+                    )
                     query = (
                         supabase.table("medical_documents")
-                        .select("id, profile_id, file_name, document_type, report_date", count="exact")
+                        .select(fields, count="exact")
                         .in_("profile_id", profile_batch)
                     )
                     if start_date:
@@ -91,7 +101,16 @@ class HealthTrendsService:
                         query = query.lte("report_date", end_date.isoformat())
                     return query
 
-                documents.extend(_fetch_all_pages(document_query))
+                documents.extend(
+                    execute_with_optional_display_name(
+                        lambda profile_batch=profile_batch: _fetch_all_pages(
+                            lambda: document_query(profile_batch, include_display_name=True)
+                        ),
+                        lambda profile_batch=profile_batch: _fetch_all_pages(
+                            lambda: document_query(profile_batch, include_display_name=False)
+                        ),
+                    )
+                )
 
             document_by_id = {
                 row["id"]: row for row in documents if row.get("id") is not None
@@ -143,6 +162,7 @@ class HealthTrendsService:
                     "status": record.get("status"),
                     "report_date": document.get("report_date"),
                     "source_document_name": document.get("file_name"),
+                    "source_document_display_name": resolve_document_display_name(document),
                     "document_type": document.get("document_type"),
                 })
         except HTTPException:

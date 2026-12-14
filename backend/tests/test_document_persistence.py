@@ -60,12 +60,22 @@ def test_missing_conflicting_or_invalid_extracted_report_dates_stay_missing():
         assert _extracted_report_date(extraction) is None
 
 
-def test_persisted_document_upload_accepts_only_pdf_mime_extension_and_signature():
+def test_persisted_document_upload_accepts_pdf_and_supported_images():
     assert persistence.validate_document(b"%PDF-1.7 test", "application/pdf", "report.pdf") == (
         "application/pdf", ".pdf"
     )
+    assert persistence.validate_document(b"\xff\xd8\xff\xe0test", "image/jpeg", "scan.jpg") == (
+        "image/jpeg", ".jpg"
+    )
+    assert persistence.validate_document(b"\xff\xd8\xff\xe0test", "image/jpeg", "scan.jpeg") == (
+        "image/jpeg", ".jpeg"
+    )
+    assert persistence.validate_document(b"\x89PNG\r\n\x1a\nimage", "image/png", "scan.png") == (
+        "image/png", ".png"
+    )
     for data, mime, filename in (
-        (b"\x89PNG\r\n\x1a\nimage", "image/png", "scan.png"),
+        (b"RIFFxxxxWEBP", "image/webp", "scan.webp"),
+        (b"\x89PNG\r\n\x1a\nimage", "image/jpeg", "scan.jpg"),
         (b"%PDF-1.7 test", "application/pdf", "report.png"),
         (b"%PDF-1.7 test", "image/png", "report.pdf"),
     ):

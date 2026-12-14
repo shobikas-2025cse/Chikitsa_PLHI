@@ -1,29 +1,61 @@
 from typing import Any
+from uuid import UUID
 
 from fastapi import HTTPException
 
+from backend.services.document_naming import (
+    execute_with_optional_display_name,
+    resolve_document_display_name,
+)
 from backend.services.health_timeline_service import ID_BATCH_SIZE, _chunks, _fetch_all_pages
 
 
 class DashboardService:
     @staticmethod
-    def get_summary(supabase: Any, user_id: str, *, recent_limit: int = 10) -> dict[str, Any]:
+    def get_summary(
+        supabase: Any,
+        user_id: str,
+        *,
+        recent_limit: int = 10,
+        profile_id: UUID | None = None,
+    ) -> dict[str, Any]:
         try:
             profiles = _fetch_all_pages(
                 lambda: supabase.table("health_profiles")
                 .select("id", count="exact")
                 .eq("user_id", user_id)
             )
-            profile_ids = list(dict.fromkeys(row["id"] for row in profiles if row.get("id")))
+            owned_profile_ids = list(dict.fromkeys(row["id"] for row in profiles if row.get("id")))
+            if profile_id is not None:
+                if str(profile_id) not in {str(pid) for pid in owned_profile_ids}:
+                    raise HTTPException(status_code=404, detail="Health profile not found")
+                profile_ids = [str(profile_id)]
+            else:
+                profile_ids = owned_profile_ids
             documents: list[dict[str, Any]] = []
             for profile_batch in _chunks(profile_ids, ID_BATCH_SIZE):
                 documents.extend(
-                    _fetch_all_pages(
-                        lambda profile_batch=profile_batch: (
-                            supabase.table("medical_documents")
-                            .select("id, profile_id, document_type, file_name, report_date", count="exact")
-                            .in_("profile_id", profile_batch)
-                        )
+                    execute_with_optional_display_name(
+                        lambda profile_batch=profile_batch: _fetch_all_pages(
+                            lambda profile_batch=profile_batch: (
+                                supabase.table("medical_documents")
+                                .select(
+                                    "id, profile_id, document_type, file_name, display_name, report_date, extracted_data",
+                                    count="exact",
+                                )
+                                .in_("profile_id", profile_batch)
+                            )
+                        ),
+                        lambda profile_batch=profile_batch: _fetch_all_pages(
+                            lambda profile_batch=profile_batch: (
+                                supabase.table("medical_documents")
+                                .select(
+                                    "id, profile_id, document_type, file_name, report_date, extracted_data",
+                                    count="exact",
+                                )
+                                .in_("profile_id", profile_batch)
+                            )
+                        ),
                     )
                 )
 
@@ -45,6 +77,8 @@ class DashboardService:
                         )
                     )
                 )
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=502, detail="Unable to retrieve dashboard summary") from exc
 
@@ -75,6 +109,7 @@ class DashboardService:
                 "source_document": {
                     "id": document.get("id"),
                     "file_name": document.get("file_name"),
+                    "display_name": resolve_document_display_name(document),
                     "document_type": document.get("document_type"),
                 },
             })

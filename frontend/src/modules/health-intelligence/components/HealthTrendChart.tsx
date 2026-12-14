@@ -29,7 +29,7 @@ export function HealthTrendChart({
     value: reading.value,
     unit: reading.unit || '',
     report_date: reading.report_date,
-    source_document_name: reading.source_document_name,
+    source_document_name: reading.source_document_display_name || reading.source_document_name,
     document_type: reading.document_type,
     status: reading.status,
   }));
@@ -169,7 +169,12 @@ export function HealthTrendChart({
                 <td className="px-3.5 py-2.5 text-[#78847E]">
                   <span className="inline-flex items-center gap-1.5">
                     <FileText className="h-3.5 w-3.5 text-[#3F806F]" aria-hidden="true" />
-                    {reading.source_document_name || 'Unnamed report'}
+                    {reading.source_document_display_name || reading.source_document_name || 'Unnamed report'}
+                    {reading.source_document_name &&
+                    reading.source_document_display_name &&
+                    reading.source_document_display_name !== reading.source_document_name
+                      ? ` (${reading.source_document_name})`
+                      : ''}
                     {reading.document_type ? ` (${reading.document_type})` : ''}
                   </span>
                 </td>

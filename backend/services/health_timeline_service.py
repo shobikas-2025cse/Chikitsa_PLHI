@@ -2,6 +2,11 @@ from typing import Any, Callable
 
 from fastapi import HTTPException
 
+from backend.services.document_naming import (
+    execute_with_optional_display_name,
+    resolve_document_display_name,
+)
+
 PAGE_SIZE = 500
 ID_BATCH_SIZE = 100
 
@@ -49,15 +54,27 @@ class HealthTimelineService:
             documents: list[dict[str, Any]] = []
             for profile_batch in _chunks(profile_ids, ID_BATCH_SIZE):
                 documents.extend(
-                    _fetch_all_pages(
-                        lambda profile_batch=profile_batch: (
-                            supabase.table("medical_documents")
-                            .select(
-                                "id, profile_id, document_type, file_name, storage_path, report_date, extraction_status",
-                                count="exact",
+                    execute_with_optional_display_name(
+                        lambda profile_batch=profile_batch: _fetch_all_pages(
+                            lambda profile_batch=profile_batch: (
+                                supabase.table("medical_documents")
+                                .select(
+                                    "id, profile_id, document_type, file_name, display_name, storage_path, report_date, extraction_status, extracted_data",
+                                    count="exact",
+                                )
+                                .in_("profile_id", profile_batch)
                             )
-                            .in_("profile_id", profile_batch)
-                        )
+                        ),
+                        lambda profile_batch=profile_batch: _fetch_all_pages(
+                            lambda profile_batch=profile_batch: (
+                                supabase.table("medical_documents")
+                                .select(
+                                    "id, profile_id, document_type, file_name, storage_path, report_date, extraction_status, extracted_data",
+                                    count="exact",
+                                )
+                                .in_("profile_id", profile_batch)
+                            )
+                        ),
                     )
                 )
             document_by_id = {
@@ -104,6 +121,7 @@ class HealthTimelineService:
                     "id": document.get("id"),
                     "document_type": document.get("document_type"),
                     "file_name": document.get("file_name"),
+                    "display_name": resolve_document_display_name(document),
                     "storage_path": document.get("storage_path"),
                     "extraction_status": document.get("extraction_status"),
                 },

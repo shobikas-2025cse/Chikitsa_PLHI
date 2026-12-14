@@ -67,6 +67,39 @@ class DashboardEndpointTests(unittest.TestCase):
         app.dependency_overrides.pop(get_authenticated_user)
         self.assertEqual(self.client.get("/api/v1/dashboard/summary").status_code, 401)
 
+    def test_profile_filter_scopes_summary_and_rejects_unowned_profile(self):
+        from uuid import uuid4
+
+        p_a = str(uuid4())
+        p_b = str(uuid4())
+        p_other = str(uuid4())
+        self.db.tables["health_profiles"] = [
+            {"id": p_a, "user_id": USER_ID},
+            {"id": p_b, "user_id": USER_ID},
+            {"id": p_other, "user_id": "99999999-9999-4999-8999-999999999999"},
+        ]
+        self.db.tables["medical_documents"] = [
+            {"id": "d_a1", "profile_id": p_a, "file_name": "a1.pdf", "document_type": "lab", "report_date": "2022-01-01"},
+            {"id": "d_a2", "profile_id": p_a, "file_name": "a2.pdf", "document_type": "lab", "report_date": "2022-02-01"},
+            {"id": "d_b1", "profile_id": p_b, "file_name": "b1.pdf", "document_type": "lab", "report_date": "2022-03-01"},
+        ]
+        self.db.tables["health_records"] = [
+            {"id": "r_a1", "document_id": "d_a1", "test_name": "Glucose", "value": 90, "unit": "mg/dL", "verified": True},
+        ]
+
+        res_pa = self.client.get(f"/api/v1/dashboard/summary?profile_id={p_a}")
+        self.assertEqual(res_pa.status_code, 200)
+        self.assertEqual(res_pa.json()["total_medical_documents"], 2)
+        self.assertEqual(res_pa.json()["total_verified_records"], 1)
+
+        res_pb = self.client.get(f"/api/v1/dashboard/summary?profile_id={p_b}")
+        self.assertEqual(res_pb.status_code, 200)
+        self.assertEqual(res_pb.json()["total_medical_documents"], 1)
+        self.assertEqual(res_pb.json()["total_verified_records"], 0)
+
+        res_other = self.client.get(f"/api/v1/dashboard/summary?profile_id={p_other}")
+        self.assertEqual(res_other.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

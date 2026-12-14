@@ -7,18 +7,57 @@ from uuid import UUID
 
 from fastapi import HTTPException
 
+from backend.services.document_naming import (
+    execute_with_optional_display_name,
+    resolve_document_display_name,
+)
 from backend.services.health_timeline_service import ID_BATCH_SIZE, _chunks, _fetch_all_pages
 
 _NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$", re.IGNORECASE)
 _TEST_ALIASES = {
     "hb": "hemoglobin",
+    "hgb": "hemoglobin",
     "haemoglobin": "hemoglobin",
     "rbc": "red blood cell count",
+    "rbc count": "red blood cell count",
     "red blood cells": "red blood cell count",
     "red blood cell": "red blood cell count",
     "wbc": "white blood cell count",
+    "wbc count": "white blood cell count",
     "white blood cells": "white blood cell count",
     "white blood cell": "white blood cell count",
+    "neutrophils": "neutrophil percentage",
+    "neutrophil": "neutrophil percentage",
+    "neutrophil percent": "neutrophil percentage",
+    "neutrophils percentage": "neutrophil percentage",
+    "lymphocytes": "lymphocyte percentage",
+    "lymphocyte": "lymphocyte percentage",
+    "lymphocyte percent": "lymphocyte percentage",
+    "lymphocytes percentage": "lymphocyte percentage",
+    "monocytes": "monocyte percentage",
+    "monocyte": "monocyte percentage",
+    "monocyte percent": "monocyte percentage",
+    "monocytes percentage": "monocyte percentage",
+    "eosinophils": "eosinophil percentage",
+    "eosinophil": "eosinophil percentage",
+    "eosinophil percent": "eosinophil percentage",
+    "eosinophils percentage": "eosinophil percentage",
+    "basophils": "basophil percentage",
+    "basophil": "basophil percentage",
+    "basophil percent": "basophil percentage",
+    "basophils percentage": "basophil percentage",
+    "plt": "platelet count",
+    "platelet": "platelet count",
+    "platelets": "platelet count",
+    "hct": "hematocrit",
+    "haematocrit": "hematocrit",
+    "pcv": "hematocrit",
+    "packed cell volume": "hematocrit",
+    "mcv": "mean corpuscular volume",
+    "mch": "mean corpuscular hemoglobin",
+    "mean corpuscular haemoglobin": "mean corpuscular hemoglobin",
+    "mchc": "mean corpuscular hemoglobin concentration",
+    "mean corpuscular haemoglobin concentration": "mean corpuscular hemoglobin concentration",
 }
 
 
@@ -62,6 +101,7 @@ def _source(document: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(document["id"]),
         "file_name": document.get("file_name"),
+        "display_name": resolve_document_display_name(document),
         "document_type": document.get("document_type"),
         "report_date": document.get("report_date"),
     }
@@ -92,13 +132,29 @@ class ReportComparisonService:
             documents: list[dict[str, Any]] = []
             for profile_batch in _chunks(profile_ids, ID_BATCH_SIZE):
                 documents.extend(
-                    _fetch_all_pages(
-                        lambda profile_batch=profile_batch: (
-                            supabase.table("medical_documents")
-                            .select("id, profile_id, document_type, file_name, report_date", count="exact")
-                            .in_("profile_id", profile_batch)
-                            .in_("id", selected_ids)
-                        )
+                    execute_with_optional_display_name(
+                        lambda profile_batch=profile_batch: _fetch_all_pages(
+                            lambda profile_batch=profile_batch: (
+                                supabase.table("medical_documents")
+                                .select(
+                                    "id, profile_id, document_type, file_name, display_name, report_date, extracted_data",
+                                    count="exact",
+                                )
+                                .in_("profile_id", profile_batch)
+                                .in_("id", selected_ids)
+                            )
+                        ),
+                        lambda profile_batch=profile_batch: _fetch_all_pages(
+                            lambda profile_batch=profile_batch: (
+                                supabase.table("medical_documents")
+                                .select(
+                                    "id, profile_id, document_type, file_name, report_date, extracted_data",
+                                    count="exact",
+                                )
+                                .in_("profile_id", profile_batch)
+                                .in_("id", selected_ids)
+                            )
+                        ),
                     )
                 )
         except HTTPException:

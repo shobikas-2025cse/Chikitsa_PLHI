@@ -11,7 +11,12 @@ import { prescriptionComparisonEmptyMessage } from '../services/prescriptionComp
 const inputClass = 'mt-1 w-full rounded-lg border border-[#D8E0DA] bg-white px-3 py-2 text-sm text-[#283A35]';
 
 function sourceLabel(prescription: ConfirmedPrescriptionSummary): string {
-  return `${prescription.report_date || 'Date unavailable'} · ${prescription.file_name || 'Unnamed prescription'}`;
+  const title = prescription.display_name || prescription.file_name || 'Unnamed prescription';
+  const orig =
+    prescription.file_name && prescription.display_name && prescription.display_name !== prescription.file_name
+      ? ` (${prescription.file_name})`
+      : '';
+  return `${prescription.report_date || 'Date unavailable'} · ${title}${orig}`;
 }
 
 function details(item: PrescriptionComparisonRow['previous'][number] | undefined): string {
@@ -53,7 +58,7 @@ export function PrescriptionComparisonFeature({ prescriptions }: { prescriptions
         {comparisonQuery.isLoading && <p role="status" className="mt-4 text-sm">Comparing confirmed prescriptions…</p>}
         {comparisonQuery.isError && <p role="alert" className="mt-4 text-sm text-red-700">Could not compare the selected prescriptions. Check that both are confirmed and belong to the same health profile.</p>}
         {comparisonQuery.data && <>
-          <p className="mt-4 text-xs text-[#78847E]">Sources: {comparisonQuery.data.previous_prescription.file_name || 'Unnamed prescription'} ({comparisonQuery.data.previous_prescription.report_date || 'date unavailable'}) → {comparisonQuery.data.latest_prescription.file_name || 'Unnamed prescription'} ({comparisonQuery.data.latest_prescription.report_date || 'date unavailable'}). Changes are compared in this selected order.</p>
+          <p className="mt-4 text-xs text-[#78847E]">Sources: {comparisonQuery.data.previous_prescription.display_name || comparisonQuery.data.previous_prescription.file_name || 'Unnamed prescription'} ({comparisonQuery.data.previous_prescription.report_date || 'date unavailable'}) → {comparisonQuery.data.latest_prescription.display_name || comparisonQuery.data.latest_prescription.file_name || 'Unnamed prescription'} ({comparisonQuery.data.latest_prescription.report_date || 'date unavailable'}). Changes are compared in this selected order.</p>
           {comparisonQuery.data.comparisons.length === 0 ? <p className="mt-3 rounded-lg bg-[#F7F8F4] p-3 text-sm">No confirmed medication items were available for these prescriptions.</p> : <div className="mt-4 space-y-3">
             {comparisonQuery.data.comparisons.map((row) => <section key={row.medicine_name} className="rounded-lg border border-[#E5E9E5] p-3">
               <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold">{row.medicine_name}</h3><span className="rounded-full bg-[#F7F8F4] px-2 py-1 text-xs font-medium capitalize">{row.status}</span></div>

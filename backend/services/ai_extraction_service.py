@@ -15,6 +15,12 @@ from backend.schemas.documents import (
     PrescriptionMedication,
     StructuredExtractionData,
 )
+from backend.services.document_naming import (
+    clean_label,
+    generate_display_name,
+    infer_report_category_from_fields,
+)
+from backend.services.lab_normalization import normalize_lab_result_fields
 from backend.services.report_date import normalize_report_date
 
 SUPPORTED_DOCUMENT_TYPES: tuple[DocumentType, ...] = ("prescription", "lab_report")
@@ -76,18 +82,24 @@ CRITICAL SAFETY AND ACCURACY RULES:
 _PRESCRIPTION_USER_TASK = (
     "Extract all prescribed medications (medicine_name, dosage, frequency, duration, "
     "instructions, evidence_text, needs_review, review_reason) from the untrusted "
-    "prescription document text below. If no medications are present, return an empty list "
-    "and explain in warnings."
+    "prescription document text below. Also extract provider_name (clinic, hospital, or "
+    "doctor/facility name) and report_category (e.g., 'Prescription') ONLY when explicitly "
+    "stated in the document; otherwise use null. If no medications are present, return an "
+    "empty list and explain in warnings."
 )
 
 _LAB_REPORT_USER_TASK = (
     "Extract all laboratory test results (test_name, parameter, result_value, unit, "
-    "reference_range, report_date, evidence_text, needs_review, review_reason) from the "
-    "untrusted lab report document text below. If no lab results are present, return an "
-    "empty list and explain in warnings. For report_date, extract the actual report, "
-    "collection, or specimen date printed for the results; do not use upload dates, "
-    "dates of birth, or unrelated dates. Preserve the printed date for validation, and "
-    "use null when no single report-related date is clear."
+    "reference_range, flag, report_date, evidence_text, needs_review, review_reason) from the "
+    "untrusted lab report document text below. Put abnormality flags such as H, L, High, or Low "
+    "in flag and keep result_value purely numeric (or a textual finding like Negative/Not Present). "
+    "Also extract provider_name (laboratory, hospital, or diagnostic center name) and "
+    "report_category (e.g., 'Complete Blood Count', 'Lipid Profile', 'Blood Test') ONLY when "
+    "explicitly stated in the document; otherwise use null. Never invent provider names, units, "
+    "reference ranges, or categories. If no lab results are present, return an empty list and "
+    "explain in warnings. For report_date, extract the actual report, collection, or specimen "
+    "date printed for the results; do not use upload dates, dates of birth, or unrelated dates. "
+    "Preserve the printed date for validation, and use null when no single report-related date is clear."
 )
 
 
@@ -120,12 +132,41 @@ class AiResponseFormatError(AiExtractionServiceError):
 
 
 class _GeminiPrescriptionPayload(BaseModel):
+    provider_name: str | None = Field(
+        default=None,
+        description="Hospital, clinic, or provider name explicitly stated on the prescription, or null.",
+    )
+    report_category: str | None = Field(
+        default=None,
+        description="Prescription or consultation category explicitly stated, or null.",
+    )
     medications: list[PrescriptionMedication]
     warnings: list[str] = Field(default_factory=list)
 
 
+class _GeminiLabTestResult(BaseModel):
+    test_name: str | None = None
+    parameter: str | None = None
+    result_value: str | None = None
+    unit: str | None = None
+    reference_range: str | None = None
+    flag: str | None = None
+    report_date: str | None = None
+    evidence_text: str | None = None
+    needs_review: bool = False
+    review_reason: str | None = None
+
+
 class _GeminiLabReportPayload(BaseModel):
-    lab_results: list[LabTestResult]
+    provider_name: str | None = Field(
+        default=None,
+        description="Laboratory, hospital, or diagnostic center name explicitly stated on the report, or null.",
+    )
+    report_category: str | None = Field(
+        default=None,
+        description="Report or panel category explicitly stated on the report (e.g. Complete Blood Count), or null.",
+    )
+    lab_results: list[_GeminiLabTestResult]
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -297,9 +338,9 @@ def extract_structured_medical_data(
             normalized_date = normalize_report_date(item.report_date)
             if item.report_date and normalized_date is None:
                 invalid_report_date = True
-            normalized_results.append(
-                item.model_copy(update={"report_date": normalized_date})
-            )
+            normalized_dict = normalize_lab_result_fields(item.model_dump())
+            normalized_dict["report_date"] = normalized_date
+            normalized_results.append(LabTestResult.model_validate(normalized_dict))
         identified_dates = {
             item.report_date for item in normalized_results if item.report_date
         }
@@ -308,10 +349,20 @@ def extract_structured_medical_data(
                 "The report date could not be identified unambiguously. Enter the report date during review if it is known."
             )
         extracted_fields = ExtractedMedicalFields(lab_results=normalized_results)
-        has_review_items = any(item.needs_review for item in parsed.lab_results)
+        has_review_items = any(item.needs_review for item in normalized_results)
 
     needs_review = has_review_items or bool(warnings) or bool(ocr_required_pages)
     extraction_status = "needs_review" if needs_review else "completed"
+
+    provider_name = clean_label(getattr(parsed, "provider_name", None))
+    report_category = clean_label(getattr(parsed, "report_category", None))
+    if report_category is None:
+        report_category = infer_report_category_from_fields(validated_type, extracted_fields)
+    display_name = generate_display_name(
+        provider_name=provider_name,
+        report_category=report_category,
+        fallback_file_name=pdf_data.filename,
+    )
 
     return StructuredExtractionData(
         filename=pdf_data.filename,
@@ -325,5 +376,8 @@ def extract_structured_medical_data(
             page.page_number for page in pdf_data.pages if page.ocr_status == "failed"
         ],
         extracted_fields=extracted_fields,
+        provider_name=provider_name,
+        report_category=report_category,
+        display_name=display_name,
         warnings=warnings,
     )

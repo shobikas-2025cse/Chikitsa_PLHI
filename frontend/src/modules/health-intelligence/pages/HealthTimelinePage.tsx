@@ -131,8 +131,11 @@ function ReportCard({ report }: { report: TimelineReport }) {
       </div>
 
       <div className="flex items-center justify-between gap-3 border-t border-[#E5E9E5] pt-3">
-        <p className="truncate text-xs text-[#78847E]" title={report.documentName}>
-          Source document: {report.documentName}
+        <p
+          className="truncate text-xs text-[#78847E]"
+          title={report.originalFileName || report.documentName}
+        >
+          Original file: {report.originalFileName || report.documentName}
         </p>
         <button
           type="button"

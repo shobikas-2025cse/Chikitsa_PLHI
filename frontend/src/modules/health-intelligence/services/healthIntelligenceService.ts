@@ -67,11 +67,17 @@ export function extractApiErrorMessage(
 
 /** GET /api/v1/dashboard/summary */
 export async function fetchDashboardSummary(
-  recentLimit = 10
+  recentLimit = 10,
+  profileId?: string
 ): Promise<DashboardSummaryResponse> {
   const { data } = await apiClient.get<DashboardSummaryResponse>(
     '/dashboard/summary',
-    { params: { recent_limit: recentLimit } }
+    {
+      params: {
+        recent_limit: recentLimit,
+        ...(profileId ? { profile_id: profileId } : {}),
+      },
+    }
   );
   return data;
 }
@@ -102,9 +108,12 @@ export async function fetchVerifiedTimelineReports(): Promise<TimelineReport[]> 
   const grouped = new Map<string, TimelineReport>();
   for (const record of allRecords) {
     const document = record.source_document;
+    const originalFileName = document.file_name?.trim() || 'Unnamed source document';
+    const displayName = document.display_name?.trim() || originalFileName;
     const report = grouped.get(document.id) ?? {
       id: document.id,
-      documentName: document.file_name?.trim() || 'Unnamed source document',
+      documentName: displayName,
+      originalFileName,
       documentType: document.document_type,
       reportDate: record.report_date,
       results: [],

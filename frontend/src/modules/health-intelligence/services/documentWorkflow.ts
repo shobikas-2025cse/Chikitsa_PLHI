@@ -6,6 +6,11 @@ export interface ExtractedLabResult {
   result_value: string | null;
   unit: string | null;
   reference_range: string | null;
+  reference_min?: number | null;
+  reference_max?: number | null;
+  flag?: string | null;
+  normalization_warning?: string | null;
+  excluded?: boolean;
   report_date: string | null;
   evidence_text: string | null;
   needs_review: boolean;
@@ -36,6 +41,9 @@ export interface StructuredDocumentExtraction {
     lab_results: ExtractedLabResult[];
     medications: ExtractedMedication[];
   };
+  provider_name?: string | null;
+  report_category?: string | null;
+  display_name?: string | null;
   warnings: string[];
 }
 
@@ -45,6 +53,8 @@ export interface PersistedDocumentResponse {
   document_id: string;
   profile_id: string;
   storage_path: string;
+  file_name?: string | null;
+  display_name?: string | null;
   report_date?: string | null;
   extraction_status: "pending" | "pending_confirmation";
   extraction: StructuredDocumentExtraction | null;
@@ -63,6 +73,7 @@ export interface ConfirmDocumentResponse {
   document_id: string;
   status: "confirmed" | "already_confirmed";
   records_inserted: number;
+  pending_excluded_count?: number;
 }
 
 export interface PrescriptionConfirmationResponse {
@@ -86,6 +97,7 @@ export interface SaveDocumentReportDateResponse {
 
 export interface LabReviewDraft {
   key: string;
+  source_index: number;
   test_name: string;
   source_value: string;
   value: string;
@@ -97,7 +109,29 @@ export interface LabReviewDraft {
   evidence_text: string;
   needs_review: boolean;
   review_reason: string;
+  normalization_warning: string;
   excluded: boolean;
+}
+
+export interface LabReviewCorrectionPayload {
+  test_name: string;
+  value: number | null;
+  unit: string | null;
+  reference_range: string | null;
+  reference_min: number | null;
+  reference_max: number | null;
+  status: string | null;
+  excluded: boolean;
+  source_index: number;
+}
+
+export interface DraftValidationSummary {
+  valueError: string | null;
+  hasInvalidValue: boolean;
+  hasMissingUnit: boolean;
+  hasMissingReferenceRange: boolean;
+  hasNormalizationWarning: boolean;
+  isValidForConfirmation: boolean;
 }
 
 export interface UploadProgressEvent {
@@ -120,6 +154,73 @@ export interface DocumentHttpTransport {
 export const MAX_DOCUMENT_BYTES = 10 * 1024 * 1024;
 export const DOCUMENT_REQUEST_TIMEOUT_MS = 120_000;
 export const HEALTH_INTELLIGENCE_QUERY_KEY = ["health-intelligence"] as const;
+export const SUPPORTED_DOCUMENT_ACCEPT =
+  "application/pdf,.pdf,image/jpeg,.jpg,.jpeg,image/png,.png";
+
+interface DocumentFormatSpec {
+  canonicalMime: "application/pdf" | "image/jpeg" | "image/png";
+  allowedMimes: ReadonlySet<string>;
+  label: "PDF" | "JPG" | "JPEG" | "PNG";
+  isImage: boolean;
+}
+
+const SUPPORTED_DOCUMENT_FORMATS: Record<string, DocumentFormatSpec> = {
+  ".pdf": {
+    canonicalMime: "application/pdf",
+    allowedMimes: new Set(["application/pdf"]),
+    label: "PDF",
+    isImage: false,
+  },
+  ".jpg": {
+    canonicalMime: "image/jpeg",
+    allowedMimes: new Set(["image/jpeg", "image/jpg", "image/pjpeg"]),
+    label: "JPG",
+    isImage: true,
+  },
+  ".jpeg": {
+    canonicalMime: "image/jpeg",
+    allowedMimes: new Set(["image/jpeg", "image/jpg", "image/pjpeg"]),
+    label: "JPEG",
+    isImage: true,
+  },
+  ".png": {
+    canonicalMime: "image/png",
+    allowedMimes: new Set(["image/png"]),
+    label: "PNG",
+    isImage: true,
+  },
+};
+
+export interface ValidatedDocumentFile {
+  extension: string;
+  canonicalMime: DocumentFormatSpec["canonicalMime"];
+  label: DocumentFormatSpec["label"];
+  isImage: boolean;
+}
+
+export function validateSelectedDocumentFile(file: File): ValidatedDocumentFile {
+  const extension = file.name.match(/\.[^.]+$/)?.[0].toLowerCase() ?? "";
+  const spec = SUPPORTED_DOCUMENT_FORMATS[extension];
+  if (!spec) {
+    throw new Error("Choose a PDF, JPG, JPEG, or PNG file.");
+  }
+  if (file.size === 0) {
+    throw new Error("The selected document is empty.");
+  }
+  if (file.size > MAX_DOCUMENT_BYTES) {
+    throw new Error("Documents must be 10 MB or smaller.");
+  }
+  const normalizedMime = file.type.split(";")[0].trim().toLowerCase();
+  if (normalizedMime && !spec.allowedMimes.has(normalizedMime)) {
+    throw new Error("The selected file type does not match its extension.");
+  }
+  return {
+    extension,
+    canonicalMime: spec.canonicalMime,
+    label: spec.label,
+    isImage: spec.isImage,
+  };
+}
 
 function isNullableString(value: unknown): value is string | null {
   return value === null || typeof value === "string";
@@ -164,7 +265,26 @@ function isStructuredExtraction(value: unknown): value is StructuredDocumentExtr
   );
 }
 
-function parsePlainNumber(value: string | null | undefined): number | null {
+const TEXTUAL_FINDINGS: Record<string, string> = {
+  negative: "Negative",
+  "not present": "Not Present",
+  absent: "Absent",
+  nil: "Nil",
+  "non-reactive": "Non-Reactive",
+  "non reactive": "Non-Reactive",
+  positive: "Positive",
+  present: "Present",
+  reactive: "Reactive",
+  trace: "Trace",
+  normal: "Normal",
+  detected: "Detected",
+  "not detected": "Not Detected",
+};
+
+export function parsePlainNumber(value: string | number | null | undefined): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
   const trimmed = value?.trim() ?? "";
   if (!trimmed || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(trimmed)) {
     return null;
@@ -173,29 +293,178 @@ function parsePlainNumber(value: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function normalizeFlagToken(raw: string | undefined): string {
+  if (!raw) return "";
+  const upper = raw.trim().toUpperCase();
+  if (upper === "H" || upper === "HIGH") return "H";
+  if (upper === "L" || upper === "LOW") return "L";
+  return raw.trim();
+}
+
+function parseReferenceRangeText(rawRange: string): { min: string; max: string } {
+  const cleaned = rawRange.trim();
+  if (!cleaned) return { min: "", max: "" };
+  const between = cleaned.match(
+    /^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:-|–|—|to)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*$/i,
+  );
+  if (between) {
+    const low = parsePlainNumber(between[1]);
+    const high = parsePlainNumber(between[2]);
+    if (low !== null && high !== null && low <= high) {
+      return { min: String(low), max: String(high) };
+    }
+  }
+  const upper = cleaned.match(/^\s*(?:<=|≤|<)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*$/);
+  if (upper) {
+    const high = parsePlainNumber(upper[1]);
+    if (high !== null) return { min: "", max: String(high) };
+  }
+  const lower = cleaned.match(/^\s*(?:>=|≥|>)\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*$/);
+  if (lower) {
+    const low = parsePlainNumber(lower[1]);
+    if (low !== null) return { min: String(low), max: "" };
+  }
+  return { min: "", max: "" };
+}
+
 export function toLabReviewDrafts(
   extraction: StructuredDocumentExtraction,
 ): LabReviewDraft[] {
   return extraction.extracted_fields.lab_results.map((result, index) => {
-    const sourceValue = result.result_value?.trim() ?? "";
-    const numericValue = parsePlainNumber(sourceValue);
+    const sourceValue =
+      typeof result.result_value === "number"
+        ? String(result.result_value)
+        : (result.result_value?.trim() ?? "");
+    let unit = result.unit?.trim() ?? "";
+    let flag = result.flag?.trim() ?? "";
+    const warnings: string[] = [];
+    if (result.normalization_warning?.trim()) {
+      warnings.push(result.normalization_warning.trim());
+    }
+
+    if (/^0\s*%$/.test(unit)) {
+      unit = "%";
+      warnings.push("OCR unit '0%' was normalized to '%'; please verify against the original report.");
+    }
+
+    let numericValue = parsePlainNumber(sourceValue);
+    if (numericValue === null && sourceValue) {
+      const normalizedSpaces = sourceValue.replace(/\s+/g, " ").trim();
+      if (/^0\s*%$/.test(normalizedSpaces)) {
+        numericValue = 0;
+        if (!unit) unit = "%";
+        warnings.push("Ambiguous value '0%' was interpreted as 0 %; verify against the original report.");
+      } else {
+        const trailingMatch = normalizedSpaces.match(
+          /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:\s+[([]?(H|L|High|Low)[)\]]?)?(?:\s+(0\s*%|%))?$/i,
+        );
+        const leadingMatch = normalizedSpaces.match(
+          /^[([]?(H|L)[)\]]?\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:\s+(0\s*%|%))?$/i,
+        );
+        if (trailingMatch && (trailingMatch[2] || trailingMatch[3])) {
+          numericValue = parsePlainNumber(trailingMatch[1]);
+          if (trailingMatch[2] && !flag) {
+            flag = normalizeFlagToken(trailingMatch[2]);
+            warnings.push(`Separated flag '${flag}' from numeric value.`);
+          }
+          if (trailingMatch[3]) {
+            const matchedUnit = trailingMatch[3].trim();
+            if (!unit) unit = /^0\s*%$/.test(matchedUnit) ? "%" : matchedUnit;
+            if (/^0\s*%$/.test(matchedUnit)) {
+              warnings.push("OCR unit '0%' was normalized to '%'; please verify against the original report.");
+            }
+          }
+        } else if (leadingMatch) {
+          numericValue = parsePlainNumber(leadingMatch[2]);
+          if (!flag) {
+            flag = normalizeFlagToken(leadingMatch[1]);
+            warnings.push(`Separated flag '${flag}' from numeric value.`);
+          }
+          if (leadingMatch[3]) {
+            const matchedUnit = leadingMatch[3].trim();
+            if (!unit) unit = /^0\s*%$/.test(matchedUnit) ? "%" : matchedUnit;
+            if (/^0\s*%$/.test(matchedUnit)) {
+              warnings.push("OCR unit '0%' was normalized to '%'; please verify against the original report.");
+            }
+          }
+        } else if (/^[+-]?\d{1,3}(?:,\d{3})+$/.test(normalizedSpaces)) {
+          numericValue = parsePlainNumber(normalizedSpaces.replace(/,/g, ""));
+          warnings.push(`Removed thousands separator from '${normalizedSpaces}'; verify numeric value.`);
+        } else {
+          const textual = TEXTUAL_FINDINGS[normalizedSpaces.toLowerCase()];
+          if (textual && !flag) {
+            flag = textual;
+          }
+        }
+      }
+    }
+
+    const referenceRange = result.reference_range?.trim() ?? "";
+    const parsedBounds = parseReferenceRangeText(referenceRange);
+    const refMin =
+      result.reference_min !== undefined && result.reference_min !== null
+        ? String(result.reference_min)
+        : parsedBounds.min;
+    const refMax =
+      result.reference_max !== undefined && result.reference_max !== null
+        ? String(result.reference_max)
+        : parsedBounds.max;
+
+    const dedupedWarning = Array.from(new Set(warnings)).join(" ");
     return {
       key: `lab-result-${index}`,
+      source_index: index,
       test_name: result.parameter?.trim() || result.test_name?.trim() || "",
       source_value: sourceValue,
       value: numericValue === null ? "" : String(numericValue),
-      unit: result.unit?.trim() ?? "",
-      reference_range: result.reference_range?.trim() ?? "",
-      // Confirmation uses only values directly parsed from the extraction.
-      reference_min: "",
-      reference_max: "",
-      status: "",
+      unit,
+      reference_range: referenceRange,
+      reference_min: refMin,
+      reference_max: refMax,
+      status: flag,
       evidence_text: result.evidence_text?.trim() ?? "",
-      needs_review: result.needs_review,
-      review_reason: result.review_reason?.trim() ?? "",
-      excluded: false,
+      needs_review: Boolean(result.needs_review || dedupedWarning),
+      review_reason: result.review_reason?.trim() || dedupedWarning,
+      normalization_warning: dedupedWarning,
+      excluded: Boolean(result.excluded),
     };
   });
+}
+
+export function classifyDraftValidation(draft: LabReviewDraft): DraftValidationSummary {
+  const testName = draft.test_name.trim();
+  const valueText = draft.value.trim();
+  const statusText = draft.status.trim();
+  const parsedValue = valueText ? parsePlainNumber(valueText) : null;
+  const minText = draft.reference_min.trim();
+  const maxText = draft.reference_max.trim();
+  const parsedMin = minText ? parsePlainNumber(minText) : null;
+  const parsedMax = maxText ? parsePlainNumber(maxText) : null;
+
+  let valueError: string | null = null;
+  if (!testName) {
+    valueError = "Test name is required.";
+  } else if (valueText && parsedValue === null) {
+    valueError = `Value '${valueText}' is not a valid number.`;
+  } else if (parsedValue === null && !statusText) {
+    valueError = "Enter a valid numeric value or textual status (e.g. Negative), or leave unchecked as pending.";
+  } else if ((minText && parsedMin === null) || (maxText && parsedMax === null)) {
+    valueError = "Reference min/max must be valid numbers.";
+  } else if (parsedMin !== null && parsedMax !== null && parsedMin > parsedMax) {
+    valueError = "Reference minimum cannot exceed maximum.";
+  }
+
+  return {
+    valueError,
+    hasInvalidValue: Boolean(valueError),
+    hasMissingUnit: !draft.unit.trim(),
+    hasMissingReferenceRange:
+      !draft.reference_min.trim() &&
+      !draft.reference_max.trim() &&
+      !draft.reference_range.trim(),
+    hasNormalizationWarning: Boolean(draft.normalization_warning.trim()),
+    isValidForConfirmation: !valueError,
+  };
 }
 
 export function prescriptionHasConfirmableMedicationNames(
@@ -215,60 +484,47 @@ export function prescriptionHasConfirmableMedicationNames(
 export function toConfirmationRecords(drafts: LabReviewDraft[]): {
   records: ConfirmedHealthRecordInput[];
   error: string | null;
+  excludedCount: number;
 } {
-  const included = drafts;
-  if (included.length === 0) {
+  if (drafts.length === 0) {
     return {
       records: [],
       error: "No extracted results are available to confirm.",
+      excludedCount: 0,
+    };
+  }
+
+  const included = drafts.filter((draft) => !draft.excluded);
+  const excludedCount = drafts.length - included.length;
+  if (included.length === 0) {
+    return {
+      records: [],
+      error: "Include at least one valid laboratory result to confirm.",
+      excludedCount,
     };
   }
 
   const records: ConfirmedHealthRecordInput[] = [];
   for (const draft of included) {
-    const testName = draft.test_name.trim();
-    if (!testName) {
-      return { records: [], error: "Every included result needs a test name." };
-    }
-    const valueText = draft.value.trim();
-    const value = valueText ? parsePlainNumber(valueText) : null;
-    if (valueText && value === null) {
+    const validation = classifyDraftValidation(draft);
+    const label = draft.test_name.trim() || `Result ${draft.source_index + 1}`;
+    if (validation.valueError) {
       return {
         records: [],
-        error:
-          "An extracted result is not numeric and cannot be saved as a verified health record.",
+        error: `${label}: ${validation.valueError}`,
+        excludedCount,
       };
     }
+
+    const valueText = draft.value.trim();
+    const value = valueText ? parsePlainNumber(valueText) : null;
     const minimumText = draft.reference_min.trim();
     const maximumText = draft.reference_max.trim();
     const referenceMin = minimumText ? parsePlainNumber(minimumText) : null;
     const referenceMax = maximumText ? parsePlainNumber(maximumText) : null;
-    if (
-      (minimumText && referenceMin === null) ||
-      (maximumText && referenceMax === null)
-    ) {
-      return { records: [], error: "Extracted reference bounds are invalid." };
-    }
-    if (
-      referenceMin !== null &&
-      referenceMax !== null &&
-      referenceMin > referenceMax
-    ) {
-      return {
-        records: [],
-        error: "Extracted reference minimum exceeds its maximum.",
-      };
-    }
-    if (value === null && !draft.status.trim()) {
-      return {
-        records: [],
-        error:
-          "The extracted result has no numeric value and cannot be saved as a verified health record.",
-      };
-    }
 
     records.push({
-      test_name: testName,
+      test_name: draft.test_name.trim(),
       value,
       unit: draft.unit.trim() || null,
       reference_min: referenceMin,
@@ -276,7 +532,31 @@ export function toConfirmationRecords(drafts: LabReviewDraft[]): {
       status: draft.status.trim() || null,
     });
   }
-  return { records, error: null };
+  return { records, error: null, excludedCount };
+}
+
+export function toLabReviewCorrectionsPayload(
+  drafts: LabReviewDraft[],
+): LabReviewCorrectionPayload[] {
+  return drafts.map((draft) => {
+    const valueText = draft.value.trim();
+    const minText = draft.reference_min.trim();
+    const maxText = draft.reference_max.trim();
+    const value = valueText ? parsePlainNumber(valueText) : null;
+    const referenceMin = minText ? parsePlainNumber(minText) : null;
+    const referenceMax = maxText ? parsePlainNumber(maxText) : null;
+    return {
+      test_name: draft.test_name.trim() || `Result ${draft.source_index + 1}`,
+      value,
+      unit: draft.unit.trim() || null,
+      reference_range: draft.reference_range.trim() || null,
+      reference_min: referenceMin,
+      reference_max: referenceMax,
+      status: draft.status.trim() || null,
+      excluded: draft.excluded,
+      source_index: draft.source_index,
+    };
+  });
 }
 
 export function createDocumentWorkflow(http: DocumentHttpTransport) {
@@ -289,24 +569,12 @@ export function createDocumentWorkflow(http: DocumentHttpTransport) {
       documentType: MedicalDocumentType,
       onProgress?: (progress: number) => void,
     ): Promise<PersistedDocumentResponse> {
-      const extension = file.name.match(/\.[^.]+$/)?.[0].toLowerCase() ?? "";
-      const expectedMime = extension === ".pdf" ? "application/pdf" : null;
-      if (!expectedMime) {
-        throw new Error("Choose a PDF file.");
-      }
-      if (file.size === 0) {
-        throw new Error("The selected document is empty.");
-      }
-      if (file.size > MAX_DOCUMENT_BYTES) {
-        throw new Error("Documents must be 10 MB or smaller.");
-      }
-      if (file.type && file.type.toLowerCase() !== expectedMime) {
-        throw new Error("The selected file type does not match its extension.");
-      }
-
-      const documentFile = file.type
-        ? file
-        : new File([file], file.name, { type: expectedMime });
+      const validated = validateSelectedDocumentFile(file);
+      const normalizedMime = file.type.split(";")[0].trim().toLowerCase();
+      const documentFile =
+        normalizedMime === validated.canonicalMime
+          ? file
+          : new File([file], file.name, { type: validated.canonicalMime });
       const formData = new FormData();
       formData.append("profile_id", profileId);
       formData.append("document_type", documentType);

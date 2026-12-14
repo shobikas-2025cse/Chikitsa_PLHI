@@ -5,13 +5,17 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from backend.schemas.documents import ExtractedPage, PdfExtractionData
 from backend.services.ocr_service import _get_ocr_engine, _recognized_text, _engine_lock
 
 MAX_IMAGE_PIXELS = 40_000_000
-SUPPORTED_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+SUPPORTED_IMAGE_EXTENSIONS: dict[str, set[str]] = {
+    ".jpg": {"JPEG", "MPO"},
+    ".jpeg": {"JPEG", "MPO"},
+    ".png": {"PNG"},
+}
 
 
 class ImageValidationError(ValueError):
@@ -20,16 +24,32 @@ class ImageValidationError(ValueError):
 
 def decode_image(image_bytes: bytes, filename: str) -> np.ndarray:
     extension = Path(filename).suffix.lower()
-    if extension not in SUPPORTED_IMAGE_EXTENSIONS or not image_bytes:
+    expected_formats = SUPPORTED_IMAGE_EXTENSIONS.get(extension)
+    if expected_formats is None or not image_bytes:
         raise ImageValidationError("Uploaded image is empty or unsupported")
     try:
         with Image.open(BytesIO(image_bytes)) as image:
-            if image.format not in {"JPEG", "PNG"}:
+            if image.format not in expected_formats:
                 raise ImageValidationError("Uploaded image format is unsupported")
             if image.width <= 0 or image.height <= 0 or image.width * image.height > MAX_IMAGE_PIXELS:
                 raise ImageValidationError("Uploaded image dimensions are unsupported")
             image.load()
-            return np.ascontiguousarray(np.asarray(image.convert("RGB"), dtype=np.uint8))
+            oriented = ImageOps.exif_transpose(image) or image
+            if (
+                oriented.width <= 0
+                or oriented.height <= 0
+                or oriented.width * oriented.height > MAX_IMAGE_PIXELS
+            ):
+                raise ImageValidationError("Uploaded image dimensions are unsupported")
+            if oriented.mode in ("RGBA", "LA") or (
+                oriented.mode == "P" and "transparency" in oriented.info
+            ):
+                rgba = oriented.convert("RGBA")
+                rgb = Image.new("RGB", rgba.size, (255, 255, 255))
+                rgb.paste(rgba, mask=rgba.split()[3])
+            else:
+                rgb = oriented.convert("RGB")
+            return np.ascontiguousarray(np.asarray(rgb, dtype=np.uint8))
     except ImageValidationError:
         raise
     except Exception as exc:
