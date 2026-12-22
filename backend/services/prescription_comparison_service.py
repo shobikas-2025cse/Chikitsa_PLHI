@@ -46,16 +46,35 @@ class PrescriptionComparisonService:
         )
 
     @staticmethod
-    def _owned_profiles(client: Any, user_id: str) -> list[str]:
+    def _owned_profile_names(client: Any, user_id: str) -> dict[str, str | None]:
         profiles = _fetch_all_pages(
-            lambda: client.table("health_profiles").select("id", count="exact").eq("user_id", user_id)
+            lambda: client.table("health_profiles").select("id, full_name", count="exact").eq("user_id", user_id)
         )
-        return list(dict.fromkeys(str(row["id"]) for row in profiles if row.get("id")))
+        return {
+            str(row["id"]): row.get("full_name")
+            for row in profiles
+            if row.get("id")
+        }
 
     @staticmethod
-    def list_confirmed(client: Any, user_id: str) -> list[dict[str, Any]]:
+    def _owned_profiles(client: Any, user_id: str) -> list[str]:
+        return list(PrescriptionComparisonService._owned_profile_names(client, user_id))
+
+    @staticmethod
+    def list_confirmed(
+        client: Any,
+        user_id: str,
+        *,
+        profile_id: UUID | None = None,
+    ) -> list[dict[str, Any]]:
         try:
-            profile_ids = PrescriptionComparisonService._owned_profiles(client, user_id)
+            profile_names = PrescriptionComparisonService._owned_profile_names(client, user_id)
+            if profile_id is not None:
+                if str(profile_id) not in profile_names:
+                    raise HTTPException(status_code=404, detail="Health profile not found")
+                profile_ids = [str(profile_id)]
+            else:
+                profile_ids = list(profile_names)
             if not profile_ids:
                 return []
             documents: list[dict[str, Any]] = []
@@ -76,7 +95,11 @@ class PrescriptionComparisonService:
                         ),
                     )
                 )
-            documents = [doc for doc in documents if PrescriptionComparisonService._is_confirmed_document(doc)]
+            documents = [
+                {**doc, "profile_name": profile_names.get(str(doc.get("profile_id")))}
+                for doc in documents
+                if PrescriptionComparisonService._is_confirmed_document(doc)
+            ]
             return PrescriptionComparisonService._attach_items(client, documents)
         except Exception as exc:
             if isinstance(exc, HTTPException):
@@ -89,7 +112,8 @@ class PrescriptionComparisonService:
             raise HTTPException(status_code=422, detail="Select two different prescriptions")
         selected = {str(previous_id), str(latest_id)}
         try:
-            profile_ids = PrescriptionComparisonService._owned_profiles(client, user_id)
+            profile_names = PrescriptionComparisonService._owned_profile_names(client, user_id)
+            profile_ids = list(profile_names)
             if not profile_ids:
                 raise HTTPException(status_code=404, detail="Prescription not found")
             documents: list[dict[str, Any]] = []
@@ -135,8 +159,14 @@ class PrescriptionComparisonService:
         latest = docs.get(str(latest_id), {**latest_doc, "items": []})
         comparisons = PrescriptionComparisonService._compare_items(previous["items"], latest["items"])
         return {
-            "previous_prescription": PrescriptionComparisonService._source(previous),
-            "latest_prescription": PrescriptionComparisonService._source(latest),
+            "previous_prescription": PrescriptionComparisonService._source(
+                previous,
+                profile_name=profile_names.get(str(previous.get("profile_id"))),
+            ),
+            "latest_prescription": PrescriptionComparisonService._source(
+                latest,
+                profile_name=profile_names.get(str(latest.get("profile_id"))),
+            ),
             "comparisons": comparisons,
             "count": len(comparisons),
         }
@@ -160,11 +190,11 @@ class PrescriptionComparisonService:
         return [{**doc, "items": grouped.get(str(doc.get("id")), [])} for doc in documents]
 
     @staticmethod
-    def _source(document: dict[str, Any]) -> dict[str, Any]:
+    def _source(document: dict[str, Any], *, profile_name: str | None = None) -> dict[str, Any]:
         return {
             "id": str(document["id"]),
             "file_name": document.get("file_name"),
-            "display_name": resolve_document_display_name(document),
+            "display_name": resolve_document_display_name(document, profile_name=profile_name),
             "report_date": document.get("report_date"),
         }
 

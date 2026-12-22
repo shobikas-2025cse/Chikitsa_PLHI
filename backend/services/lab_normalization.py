@@ -37,7 +37,21 @@ _TEXTUAL_FINDINGS = {
     "normal": "Normal",
     "detected": "Detected",
     "not detected": "Not Detected",
+    "within normal limits": "Within Normal Limits",
+    "within normal limit": "Within Normal Limits",
+    "straw-yellow": "Straw-Yellow",
+    "straw yellow": "Straw-Yellow",
+    "pale yellow": "Pale Yellow",
+    "yellow": "Yellow",
+    "amber": "Amber",
+    "clear": "Clear",
+    "turbid": "Turbid",
+    "occasional": "Occasional",
+    "few": "Few",
+    "moderate": "Moderate",
+    "many": "Many",
 }
+_RANGE_READING = re.compile(r"^(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)$")
 
 _RANGE_BETWEEN = re.compile(
     r"^\s*(?P<min>[+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?:-|–|—|to)\s*(?P<max>[+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*$",
@@ -112,7 +126,11 @@ def normalize_textual_finding(raw_value: Any) -> str | None:
     cleaned = " ".join(raw_value.strip().split())
     if not cleaned:
         return None
-    return _TEXTUAL_FINDINGS.get(cleaned.casefold())
+    if cleaned in _TEXTUAL_FINDINGS or cleaned.casefold() in _TEXTUAL_FINDINGS:
+        return _TEXTUAL_FINDINGS[cleaned.casefold()]
+    if match := _RANGE_READING.fullmatch(cleaned):
+        return f"{match.group(1)} - {match.group(2)}"
+    return None
 
 
 def normalize_lab_result_fields(item: dict[str, Any]) -> dict[str, Any]:
@@ -146,7 +164,7 @@ def normalize_lab_result_fields(item: dict[str, Any]) -> dict[str, Any]:
         updated["result_value"] = str(raw_value) if parsed_num is not None else None
     elif isinstance(raw_value, str):
         trimmed_val = " ".join(raw_value.strip().split())
-        if not trimmed_val:
+        if not trimmed_val or trimmed_val in {"-", "–", "—", "--"}:
             updated["result_value"] = None
         elif parse_plain_numeric(trimmed_val) is not None:
             updated["result_value"] = trimmed_val

@@ -14,8 +14,8 @@ import {
   FolderOpen,
   GitCompareArrows,
   LineChart,
+  Users,
 } from 'lucide-react';
-import { useAuth } from '../../../auth';
 import {
   AuthRequiredState,
   Card,
@@ -26,6 +26,11 @@ import {
   StatusBadge,
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
+import {
+  formatProfileDemographics,
+  formatRelationshipLabel,
+  useActiveProfile,
+} from '../context/ActiveProfileContext';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { MetricCard } from '../components/MetricCard';
 import {
@@ -40,27 +45,23 @@ import {
   extractApiErrorMessage,
   isUnauthenticatedError,
 } from '../services/healthIntelligenceService';
-import { listOwnedHealthProfiles } from '../services/healthProfiles';
 import type { DocumentLifecycleSummary } from '../types/health.types';
 
 export function HealthDashboardPage() {
   useDocumentTitle('Health Dashboard');
-  const { user } = useAuth();
-  const [selectedProfileId, setSelectedProfileId] = useState('');
+  const {
+    profiles,
+    activeProfileId,
+    activeProfile,
+    setActiveProfileId,
+  } = useActiveProfile();
   const [previewDoc, setPreviewDoc] = useState<DocumentLifecycleSummary | null>(null);
 
-  const profilesQuery = useQuery({
-    queryKey: [...HEALTH_INTELLIGENCE_QUERY_KEY, 'profiles', user?.id],
-    queryFn: () => listOwnedHealthProfiles(user!.id),
-    enabled: Boolean(user?.id),
-  });
-  const summaryQuery = useHealthDashboard(10, selectedProfileId || undefined);
+  const summaryQuery = useHealthDashboard(10, activeProfileId || undefined);
   const documentsQuery = useQuery({
-    queryKey: [...HEALTH_INTELLIGENCE_QUERY_KEY, 'documents', selectedProfileId || 'all'],
-    queryFn: () => listMedicalDocuments(selectedProfileId || undefined),
+    queryKey: [...HEALTH_INTELLIGENCE_QUERY_KEY, 'documents', activeProfileId || 'all'],
+    queryFn: () => listMedicalDocuments(activeProfileId || undefined),
   });
-
-  const profiles = profilesQuery.data ?? [];
   const summary = summaryQuery.data;
   const documents = documentsQuery.data?.documents ?? [];
   const docStatusCounts = documentsQuery.data?.status_counts ?? {};
@@ -114,26 +115,60 @@ export function HealthDashboardPage() {
         }
       />
 
-      {profiles.length > 1 ? (
-        <Card padding="sm" className="flex flex-wrap items-center justify-between gap-3">
-          <span className="text-xs font-semibold text-[#52645C]">
-            Viewing health profile
-          </span>
-          <select
-            aria-label="Filter dashboard by health profile"
-            value={selectedProfileId}
-            onChange={(event) => setSelectedProfileId(event.target.value)}
-            className="rounded-lg border border-[#D8E0DA] bg-white px-3 py-1.5 text-sm text-[#283A35]"
-          >
-            <option value="">All my health profiles</option>
-            {profiles.map((profile) => (
-              <option key={profile.id} value={profile.id}>
-                {profile.full_name}
-              </option>
-            ))}
-          </select>
+      {profiles.length > 0 ? (
+        <Card padding="sm" className="flex flex-wrap items-center justify-between gap-3 bg-[#F7F8F4]/70">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Users className="h-4 w-4 text-[#3F806F]" aria-hidden="true" />
+            <div>
+              <span className="text-xs font-semibold text-[#52645C]">
+                Active health profile:{' '}
+              </span>
+              <span className="text-sm font-semibold text-[#283A35]">
+                {activeProfile?.full_name ?? 'Select member'}
+              </span>
+              {activeProfile ? (
+                <span className="ml-2 text-xs text-[#78847E]">
+                  {formatProfileDemographics(activeProfile)}
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {profiles.length > 1 ? (
+              <select
+                aria-label="Filter dashboard by health profile"
+                value={activeProfileId}
+                onChange={(event) => setActiveProfileId(event.target.value)}
+                className="rounded-lg border border-[#D8E0DA] bg-white px-3 py-1.5 text-sm text-[#283A35]"
+              >
+                {profiles.map((profile) => (
+                  <option key={profile.id} value={profile.id}>
+                    {profile.full_name} ({formatRelationshipLabel(profile.relationship)})
+                  </option>
+                ))}
+              </select>
+            ) : null}
+            <Link
+              to="/health/profiles"
+              className="rounded-lg border border-[#D4E4DC] bg-white px-3 py-1.5 text-xs font-semibold text-[#3F806F] hover:bg-[#E5EEE7]"
+            >
+              Manage Family Members
+            </Link>
+          </div>
         </Card>
-      ) : null}
+      ) : (
+        <Card padding="sm" className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs text-[#52645C]">
+            Create a family health profile to keep documents and verified records isolated per person.
+          </span>
+          <Link
+            to="/health/profiles"
+            className="rounded-lg bg-[#3F806F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#356c5e]"
+          >
+            Add Family Member
+          </Link>
+        </Card>
+      )}
 
       {summaryQuery.isLoading ? (
         <LoadingState label="Loading health dashboard summary..." />

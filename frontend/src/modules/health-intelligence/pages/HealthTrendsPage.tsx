@@ -16,6 +16,10 @@ import {
   PageHeader,
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
+import {
+  formatProfileDemographics,
+  useActiveProfile,
+} from '../context/ActiveProfileContext';
 import { HealthTrendChart } from '../components/HealthTrendChart';
 import {
   useAvailableTrendTestNames,
@@ -30,7 +34,10 @@ const TREND_PAGE_SIZE = 50;
 
 export function HealthTrendsPage() {
   useDocumentTitle('Health Trends');
-  const { reportsQuery, testNames } = useAvailableTrendTestNames();
+  const { activeProfileId, activeProfile } = useActiveProfile();
+  const { reportsQuery, testNames } = useAvailableTrendTestNames(
+    activeProfileId || undefined
+  );
 
   const [testNameInput, setTestNameInput] = useState('');
   const [startDateInput, setStartDateInput] = useState('');
@@ -42,7 +49,14 @@ export function HealthTrendsPage() {
     end_date?: string;
     limit: number;
     offset: number;
+    profile_id?: string;
   } | null>(null);
+
+  // Reset and auto-select first available test name when active family profile switches
+  useEffect(() => {
+    setTestNameInput('');
+    setActiveQueryParams(null);
+  }, [activeProfileId]);
 
   // Auto-select the first available test name once verified records load
   useEffect(() => {
@@ -53,9 +67,10 @@ export function HealthTrendsPage() {
         test_name: initialTest,
         limit: TREND_PAGE_SIZE,
         offset: 0,
+        profile_id: activeProfileId || undefined,
       });
     }
-  }, [testNames, testNameInput, activeQueryParams]);
+  }, [testNames, testNameInput, activeQueryParams, activeProfileId]);
 
   const trendsQuery = useHealthTrends(activeQueryParams);
 
@@ -76,6 +91,7 @@ export function HealthTrendsPage() {
       end_date: endDateInput || undefined,
       limit: TREND_PAGE_SIZE,
       offset: 0,
+      profile_id: activeProfileId || undefined,
     });
   };
 
@@ -92,7 +108,12 @@ export function HealthTrendsPage() {
     setValidationError('');
     setActiveQueryParams(
       fallbackName
-        ? { test_name: fallbackName, limit: TREND_PAGE_SIZE, offset: 0 }
+        ? {
+            test_name: fallbackName,
+            limit: TREND_PAGE_SIZE,
+            offset: 0,
+            profile_id: activeProfileId || undefined,
+          }
         : null
     );
   };
@@ -109,7 +130,11 @@ export function HealthTrendsPage() {
     <div className="space-y-6">
       <PageHeader
         title="Health Trends"
-        subtitle="Chronological numeric readings from verified records, separated by unit without conversion."
+        subtitle={
+          activeProfile
+            ? `Chronological numeric readings for ${activeProfile.full_name} (${formatProfileDemographics(activeProfile)}), separated by unit without conversion.`
+            : 'Chronological numeric readings from verified records, separated by unit without conversion.'
+        }
       />
 
       {/* Test & Date Filter Controls */}

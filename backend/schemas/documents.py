@@ -193,6 +193,10 @@ class StructuredExtractionData(BaseModel):
         ...,
         description="Structured fields extracted for the given document type.",
     )
+    patient_name: str | None = Field(
+        default=None,
+        description="Patient name explicitly printed on the document, or null.",
+    )
     provider_name: str | None = Field(
         default=None,
         description="Laboratory, hospital, or clinic name explicitly printed on the document, or null.",
@@ -200,6 +204,10 @@ class StructuredExtractionData(BaseModel):
     report_category: str | None = Field(
         default=None,
         description="Report or test category title explicitly printed on the document, or null.",
+    )
+    report_date: str | None = Field(
+        default=None,
+        description="Normalized document report or prescription date (YYYY-MM-DD) when unambiguously identified, or null.",
     )
     display_name: str | None = Field(
         default=None,

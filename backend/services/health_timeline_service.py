@@ -1,4 +1,5 @@
 from typing import Any, Callable
+from uuid import UUID
 
 from fastapi import HTTPException
 
@@ -39,15 +40,30 @@ class HealthTimelineService:
 
     @staticmethod
     def get_verified_records(
-        supabase: Any, user_id: str, *, limit: int = 50, offset: int = 0
+        supabase: Any,
+        user_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        profile_id: UUID | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         try:
             profiles = _fetch_all_pages(
                 lambda: supabase.table("health_profiles")
-                .select("id", count="exact")
+                .select("id, full_name", count="exact")
                 .eq("user_id", user_id)
             )
-            profile_ids = list(dict.fromkeys(row["id"] for row in profiles if row.get("id")))
+            profile_names = {
+                str(row["id"]): row.get("full_name")
+                for row in profiles
+                if row.get("id")
+            }
+            if profile_id is not None:
+                if str(profile_id) not in profile_names:
+                    raise HTTPException(status_code=404, detail="Health profile not found")
+                profile_ids = [str(profile_id)]
+            else:
+                profile_ids = list(profile_names)
             if not profile_ids:
                 return [], 0
 
@@ -99,6 +115,8 @@ class HealthTimelineService:
                         )
                     )
                 )
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=502, detail="Unable to retrieve health records") from exc
 
@@ -121,7 +139,10 @@ class HealthTimelineService:
                     "id": document.get("id"),
                     "document_type": document.get("document_type"),
                     "file_name": document.get("file_name"),
-                    "display_name": resolve_document_display_name(document),
+                    "display_name": resolve_document_display_name(
+                        document,
+                        profile_name=profile_names.get(str(document.get("profile_id"))),
+                    ),
                     "storage_path": document.get("storage_path"),
                     "extraction_status": document.get("extraction_status"),
                 },

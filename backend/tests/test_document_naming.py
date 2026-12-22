@@ -182,21 +182,44 @@ def _img_bytes(fmt: str) -> bytes:
 def test_generate_display_name_priority_and_no_fake_metadata():
     assert (
         generate_display_name(
+            patient_name="Sethukamal",
+            provider_name="KONGUNAD HOSPITALS PVT LTD",
+            report_category="PRESCRIPTION FORM",
+            document_type="prescription",
+            fallback_file_name="WhatsApp Image 2026-12-15 at 12.03.16 AM.jpeg",
+        )
+        == "Sethukamal – KONGUNAD HOSPITALS PVT LTD – Prescription"
+    )
+    assert (
+        generate_display_name(
+            patient_name="Sethukamal",
+            provider_name="ABC Laboratory",
+            report_category="Complete Blood Count",
+            document_type="lab_report",
+            fallback_file_name="049394.pdf",
+        )
+        == "Sethukamal – ABC Laboratory – Complete Blood Count"
+    )
+    assert (
+        generate_display_name(
+            patient_name="Sethukamal",
+            provider_name="XYZ Hospital",
+            report_category="Discharge Summary",
+            document_type="lab_report",
+            fallback_file_name="discharge.pdf",
+        )
+        == "Sethukamal – XYZ Hospital – Discharge Summary"
+    )
+    # Missing patient -> provider + category
+    assert (
+        generate_display_name(
             provider_name="KR LABORATORY",
             report_category="Complete Blood Count",
             fallback_file_name="049394.pdf",
         )
         == "KR LABORATORY – Complete Blood Count"
     )
-    assert (
-        generate_display_name(
-            provider_name="Apollo Hospital",
-            report_category="Blood Test",
-            fallback_file_name="Scan_001.jpeg",
-        )
-        == "Apollo Hospital – Blood Test"
-    )
-    # Missing category -> provider only
+    # Missing category -> provider only (or patient + provider + document type when known)
     assert (
         generate_display_name(
             provider_name="KR LABORATORY",
@@ -205,18 +228,21 @@ def test_generate_display_name_priority_and_no_fake_metadata():
         )
         == "KR LABORATORY"
     )
-    # Missing provider -> category only
+    # Missing provider -> patient + category
     assert (
         generate_display_name(
+            patient_name="Sethukamal",
             provider_name=None,
             report_category="Lipid Profile",
+            document_type="lab_report",
             fallback_file_name="049394.pdf",
         )
-        == "Lipid Profile"
+        == "Sethukamal – Lipid Profile"
     )
     # Placeholder/missing metadata -> exact original filename fallback
     assert (
         generate_display_name(
+            patient_name="Patient",
             provider_name="Unknown",
             report_category="N/A",
             fallback_file_name="WhatsApp_Image_2026.jpeg",
@@ -229,8 +255,9 @@ def test_generate_display_name_priority_and_no_fake_metadata():
     )
 
 
-def test_ai_extraction_populates_provider_category_and_display_name():
+def test_ai_extraction_populates_patient_provider_category_and_display_name():
     payload = {
+        "patient_name": "Mr. SURYA K",
         "provider_name": "KR LABORATORY",
         "report_category": "Complete Blood Count",
         "lab_results": [
@@ -258,7 +285,7 @@ def test_ai_extraction_populates_provider_category_and_display_name():
         total_pages=1,
         extraction_status="completed",
         ocr_required=False,
-        pages=[ExtractedPage(page_number=1, text="KR LABORATORY CBC", ocr_required=False)],
+        pages=[ExtractedPage(page_number=1, text="Mr. SURYA K KR LABORATORY CBC", ocr_required=False)],
     )
     settings = Settings(
         supabase_url="https://test-project.supabase.co",
@@ -270,18 +297,19 @@ def test_ai_extraction_populates_provider_category_and_display_name():
         pdf_data, "lab_report", settings=settings, client=fake_client
     )
     assert result.filename == "Blood_Report_November.pdf"
+    assert result.patient_name == "Mr. SURYA K"
     assert result.provider_name == "KR LABORATORY"
     assert result.report_category == "Complete Blood Count"
-    assert result.display_name == "KR LABORATORY – Complete Blood Count"
+    assert result.display_name == "Mr. SURYA K – KR LABORATORY – Complete Blood Count"
 
 
 @pytest.mark.parametrize(
-    ("filename", "mime", "content_fn", "provider", "category", "expected_display"),
+    ("filename", "mime", "content_fn", "patient", "provider", "category", "expected_display"),
     [
-        ("Blood_Report_November.pdf", "application/pdf", _pdf_bytes, "KR LABORATORY", "Complete Blood Count", "KR LABORATORY – Complete Blood Count"),
-        ("CBC_Report.jpg", "image/jpeg", lambda: _img_bytes("JPEG"), "Apollo Hospital", "Blood Test", "Apollo Hospital – Blood Test"),
-        ("WhatsApp_Image_2026.jpeg", "image/jpeg", lambda: _img_bytes("JPEG"), None, "Lipid Profile", "Lipid Profile"),
-        ("Scan_Report.png", "image/png", lambda: _img_bytes("PNG"), None, None, "Scan_Report.png"),
+        ("Blood_Report_November.pdf", "application/pdf", _pdf_bytes, "Mr. SURYA K", "KR LABORATORY", "Complete Blood Count", "Mr. SURYA K – KR LABORATORY – Complete Blood Count"),
+        ("CBC_Report.jpg", "image/jpeg", lambda: _img_bytes("JPEG"), "MRS. KARTHIYAYINI", "SREE SAROPALS LAB & ECG", "COMPLETE BLOOD COUNT WITH ESR", "MRS. KARTHIYAYINI – SREE SAROPALS LAB & ECG – COMPLETE BLOOD COUNT WITH ESR"),
+        ("WhatsApp_Image_2026.jpeg", "image/jpeg", lambda: _img_bytes("JPEG"), None, None, "Lipid Profile", "Test Patient – Lipid Profile"),
+        ("Scan_Report.png", "image/png", lambda: _img_bytes("PNG"), None, None, None, "Test Patient – Lab Report"),
     ],
 )
 def test_upload_preserves_original_filename_and_generates_display_name(
@@ -290,6 +318,7 @@ def test_upload_preserves_original_filename_and_generates_display_name(
     filename,
     mime,
     content_fn,
+    patient,
     provider,
     category,
     expected_display,
@@ -311,6 +340,7 @@ def test_upload_preserves_original_filename_and_generates_display_name(
 
     def fake_extract(pdf_data, doc_type):
         payload = {
+            "patient_name": patient,
             "provider_name": provider,
             "report_category": category,
             "lab_results": [
@@ -519,7 +549,7 @@ def test_backward_compatibility_when_display_name_column_not_yet_migrated(
     assert docs_res.status_code == 200
     doc = docs_res.json()["documents"][0]
     assert doc["file_name"] == "049394.pdf"
-    assert doc["display_name"] == "Complete Blood Count"
+    assert doc["display_name"] == "Test Patient – Complete Blood Count"
 
     # Renaming without display_name column updates extracted_data.display_name without crashing
     rename_res = authenticated_client.patch(
@@ -532,3 +562,154 @@ def test_backward_compatibility_when_display_name_column_not_yet_migrated(
         == "KR LABORATORY – Complete Blood Count"
     )
     assert resolve_document_display_name({"file_name": "legacy.pdf", "extracted_data": None}) == "legacy.pdf"
+
+
+def test_whatsapp_prescription_upload_library_detail_and_legacy_backfill_resolution(
+    authenticated_client, monkeypatch
+):
+    db = _FakeSupabase("test-user-123")
+    db.tables["health_profiles"][0]["full_name"] = "Sethukamal"
+    app.dependency_overrides[get_current_user_supabase_client] = lambda: db
+
+    # 1. Existing row matching user's Supabase record where display_name still has legacy 2-part
+    # and another where display_name still equals the raw WhatsApp filename.
+    legacy_rx_id = str(uuid4())
+    stale_filename_rx_id = str(uuid4())
+    db.tables["medical_documents"].extend(
+        [
+            {
+                "id": legacy_rx_id,
+                "profile_id": db.profile_id,
+                "document_type": "prescription",
+                "file_name": "WhatsApp Image 2026-12-15 at 12.03.16 AM.jpeg",
+                "display_name": "KONGUNAD HOSPITALS PVT LTD – PRESCRIPTION FORM",
+                "storage_path": f"test-user-123/{legacy_rx_id}.jpeg",
+                "report_date": None,
+                "extraction_status": "pending_confirmation",
+                "extracted_data": {
+                    "filename": "WhatsApp Image 2026-12-15 at 12.03.16 AM.jpeg",
+                    "document_type": "prescription",
+                    "verification_status": "pending_user_confirmation",
+                    "provider_name": "KONGUNAD HOSPITALS PVT LTD",
+                    "report_category": "PRESCRIPTION FORM",
+                    "display_name": "KONGUNAD HOSPITALS PVT LTD – PRESCRIPTION FORM",
+                    "extracted_fields": {"medications": [{"medicine_name": "T. PANTOZOL 40MG"}], "lab_results": []},
+                },
+            },
+            {
+                "id": stale_filename_rx_id,
+                "profile_id": db.profile_id,
+                "document_type": "prescription",
+                "file_name": "WhatsApp Image 2026-12-15 at 12.03.17 AM.jpeg",
+                "display_name": "WhatsApp Image 2026-12-15 at 12.03.17 AM.jpeg",
+                "storage_path": f"test-user-123/{stale_filename_rx_id}.jpeg",
+                "report_date": None,
+                "extraction_status": "confirmed",
+                "extracted_data": {
+                    "filename": "WhatsApp Image 2026-12-15 at 12.03.17 AM.jpeg",
+                    "document_type": "prescription",
+                    "verification_status": "confirmed",
+                    "patient_name": "Mrs. Vijayalakshmi",
+                    "provider_name": "KONGUNAD HOSPITALS PVT LTD",
+                    "report_category": "PRESCRIPTION FORM",
+                    "display_name": "KONGUNAD HOSPITALS PVT LTD – PRESCRIPTION FORM",
+                    "extracted_fields": {"medications": [{"medicine_name": "T. MICROFLAM P"}], "lab_results": []},
+                },
+            },
+        ]
+    )
+
+    docs_res = authenticated_client.get("/api/v1/documents")
+    assert docs_res.status_code == 200
+    by_id = {doc["id"]: doc for doc in docs_res.json()["documents"]}
+    assert (
+        by_id[legacy_rx_id]["display_name"]
+        == "Sethukamal – KONGUNAD HOSPITALS PVT LTD – Prescription"
+    )
+    assert by_id[legacy_rx_id]["file_name"] == "WhatsApp Image 2026-12-15 at 12.03.16 AM.jpeg"
+    assert by_id[legacy_rx_id]["confirmation_status"] == "pending_confirmation"
+    assert (
+        by_id[stale_filename_rx_id]["display_name"]
+        == "Mrs. Vijayalakshmi – KONGUNAD HOSPITALS PVT LTD – Prescription"
+    )
+    assert by_id[stale_filename_rx_id]["confirmation_status"] == "confirmed"
+
+    # Detail endpoint returns the exact same top-level display_name
+    detail_res = authenticated_client.get(f"/api/v1/documents/{legacy_rx_id}")
+    assert detail_res.status_code == 200
+    assert (
+        detail_res.json()["document"]["display_name"]
+        == "Sethukamal – KONGUNAD HOSPITALS PVT LTD – Prescription"
+    )
+
+    # Fresh WhatsApp JPEG prescription upload falls back to profile name if patient_name is absent
+    monkeypatch.setattr(
+        documents_route,
+        "extract_text_from_image",
+        lambda arr, fname: extract_text_from_image(
+            arr,
+            fname,
+            engine=SimpleNamespace(
+                predict=lambda _img: [SimpleNamespace(json={"res": {"rec_texts": ["KONGUNAD HOSPITALS PVT LTD PRESCRIPTION FORM"]}})]
+            ),
+        ),
+    )
+
+    def fake_rx_extract(pdf_data, doc_type):
+        payload = {
+            "patient_name": None,
+            "provider_name": "KONGUNAD HOSPITALS PVT LTD",
+            "report_category": "PRESCRIPTION FORM",
+            "medications": [
+                {
+                    "medicine_name": "T. PANTOZOL 40mg",
+                    "dosage": "40mg",
+                    "frequency": "1-0-1",
+                    "duration": "10 days",
+                    "instructions": "Before food",
+                    "evidence_text": "T. PANTOZOL 40mg",
+                    "needs_review": False,
+                    "review_reason": None,
+                }
+            ],
+            "warnings": [],
+        }
+        fake_client = SimpleNamespace(
+            models=SimpleNamespace(
+                generate_content=lambda **_kwargs: SimpleNamespace(text=json.dumps(payload))
+            )
+        )
+        settings = Settings(
+            supabase_url="https://test-project.supabase.co",
+            supabase_anon_key="test-anon-key",
+            gemini_api_key="test-key",
+            cors_allowed_origins="http://localhost:5173",
+        )
+        return extract_structured_medical_data(
+            pdf_data, doc_type, settings=settings, client=fake_client
+        )
+
+    monkeypatch.setattr(documents_route, "extract_structured_medical_data", fake_rx_extract)
+
+    upload_res = authenticated_client.post(
+        "/api/v1/documents",
+        data={"profile_id": db.profile_id, "document_type": "prescription"},
+        files={"file": ("WhatsApp Image 2026-12-15 at 12.03.18 AM.jpeg", _img_bytes("JPEG"), "image/jpeg")},
+    )
+    assert upload_res.status_code == 201
+    uploaded = upload_res.json()
+    assert uploaded["file_name"] == "WhatsApp Image 2026-12-15 at 12.03.18 AM.jpeg"
+    assert uploaded["display_name"] == "Sethukamal – KONGUNAD HOSPITALS PVT LTD – Prescription"
+
+    # Manual edit persists and survives subsequent Library refreshes without altering file_name/storage_path
+    rename_res = authenticated_client.patch(
+        f"/api/v1/documents/{uploaded['document_id']}/display-name",
+        json={"display_name": "Sethukamal – Ortho Follow-up Rx"},
+    )
+    assert rename_res.status_code == 200
+    refreshed = authenticated_client.get("/api/v1/documents").json()["documents"]
+    refreshed_row = next(d for d in refreshed if d["id"] == uploaded["document_id"])
+    assert refreshed_row["display_name"] == "Sethukamal – Ortho Follow-up Rx"
+    assert refreshed_row["file_name"] == "WhatsApp Image 2026-12-15 at 12.03.18 AM.jpeg"
+    assert refreshed_row["storage_path"] == uploaded["storage_path"]
+

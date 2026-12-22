@@ -1,4 +1,5 @@
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query
 
@@ -14,9 +15,10 @@ def list_verified_records(
     supabase: Annotated[Any, Depends(get_current_user_supabase_client)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    profile_id: Annotated[UUID | None, Query()] = None,
 ) -> dict[str, Any]:
     records, total = HealthTimelineService.get_verified_records(
-        supabase, user["id"], limit=limit, offset=offset
+        supabase, user["id"], limit=limit, offset=offset, profile_id=profile_id
     )
     return {
         "records": records,

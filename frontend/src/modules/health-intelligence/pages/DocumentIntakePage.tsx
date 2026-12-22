@@ -15,6 +15,7 @@ import {
 import { useAuth } from "../../../auth";
 import { Card, PageHeader } from "../../../components";
 import { useDocumentTitle } from "../../../hooks/useDocumentTitle";
+import { useActiveProfile } from "../context/ActiveProfileContext";
 import { DocumentPreviewModal } from "../components/DocumentPreviewModal";
 import {
   createOwnedHealthProfile,
@@ -91,7 +92,8 @@ export function DocumentIntakePage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const requestedDocumentId = searchParams.get("documentId")?.trim() || "";
-  const [selectedProfileId, setSelectedProfileId] = useState("");
+  const { activeProfileId, setActiveProfileId, refreshProfiles } = useActiveProfile();
+  const [selectedProfileId, setSelectedProfileId] = useState(activeProfileId || "");
   const [documentType, setDocumentType] =
     useState<MedicalDocumentType>("lab_report");
   const [file, setFile] = useState<File | null>(null);
@@ -113,6 +115,7 @@ export function DocumentIntakePage() {
   const [savingCorrections, setSavingCorrections] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [successMessage, setSuccessMessage] = useState("");
+  const [editingRows, setEditingRows] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
 
@@ -199,7 +202,12 @@ export function DocumentIntakePage() {
     enabled: Boolean(user?.id),
   });
   const profiles = profilesQuery.data ?? [];
-  const effectiveProfileId = selectedProfileId || profiles[0]?.id || "";
+  useEffect(() => {
+    if (activeProfileId) {
+      setSelectedProfileId(activeProfileId);
+    }
+  }, [activeProfileId]);
+  const effectiveProfileId = selectedProfileId || activeProfileId || profiles[0]?.id || "";
   const fullName =
     typeof user?.user_metadata?.full_name === "string"
       ? user.user_metadata.full_name.trim()
@@ -232,10 +240,12 @@ export function DocumentIntakePage() {
     setErrorMessage("");
     try {
       const created = await createOwnedHealthProfile(user.id, fullName);
+      await refreshProfiles();
       await queryClient.invalidateQueries({
         queryKey: [...HEALTH_INTELLIGENCE_QUERY_KEY, "profiles", user.id],
       });
       setSelectedProfileId(created.id);
+      setActiveProfileId(created.id);
     } catch (error) {
       setErrorMessage(
         safeError(error, "Could not create your health profile."),
@@ -790,9 +800,14 @@ export function DocumentIntakePage() {
         <Card>
           <div className="flex items-center gap-2">
             <FileUp className="h-5 w-5 text-[#3F806F]" />
-            <h2 className="text-base font-semibold">
-              Document saved successfully
-            </h2>
+            <div>
+              <h2 className="text-base font-semibold">
+                {document.display_name || document.file_name || "Document saved successfully"}
+              </h2>
+              {document.file_name && document.display_name !== document.file_name ? (
+                <p className="text-xs text-[#78847E]">Original file: {document.file_name}</p>
+              ) : null}
+            </div>
           </div>
 
           <p className="mt-2 text-sm text-[#52645C]">
@@ -866,7 +881,7 @@ export function DocumentIntakePage() {
             <div>
               <h2 className="text-base font-semibold">
                 {document.display_name ||
-                  document.extraction.display_name ||
+                  document.file_name ||
                   document.extraction.filename}
               </h2>
               <p className="mt-1 text-sm text-[#78847E]">
@@ -1028,17 +1043,28 @@ export function DocumentIntakePage() {
               {drafts.map((draft, index) => {
                 const status = draftStatuses[index];
                 const isIncluded = !draft.excluded;
+                const isUnavailableRow =
+                  draft.excluded && status.hasUnavailableValue;
+                const rowNeedsAttention =
+                  !draft.excluded &&
+                  (status.hasInvalidValue || status.hasNormalizationWarning);
+                const isRowEditing = Boolean(
+                  editingRows[draft.key] ||
+                    (isEditablePendingLab && rowNeedsAttention),
+                );
                 return (
                   <fieldset
                     key={draft.key}
                     className={`rounded-lg border p-4 ${
-                      draft.excluded
-                        ? "border-[#E5E9E5] bg-[#F7F8F4]/60 opacity-80"
-                        : status.hasInvalidValue
-                          ? "border-red-300 bg-red-50/30"
-                          : status.hasNormalizationWarning
-                            ? "border-amber-300 bg-amber-50/20"
-                            : "border-[#D4E4DC]"
+                      isUnavailableRow
+                        ? "border-[#E5E9E5] bg-[#F7F8F4]/70"
+                        : draft.excluded
+                          ? "border-[#E5E9E5] bg-[#F7F8F4]/60 opacity-80"
+                          : status.hasInvalidValue
+                            ? "border-red-300 bg-red-50/30"
+                            : status.hasNormalizationWarning
+                              ? "border-amber-300 bg-amber-50/20"
+                              : "border-[#D4E4DC]"
                     }`}
                   >
                     <legend className="px-1 text-sm font-semibold">
@@ -1048,17 +1074,21 @@ export function DocumentIntakePage() {
 
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
-                        {draft.excluded ? (
+                        {isUnavailableRow ? (
+                          <span className="rounded-full border border-[#E5E9E5] bg-white px-2.5 py-0.5 text-[#78847E]">
+                            Not available in document — stays unconfirmed
+                          </span>
+                        ) : draft.excluded ? (
                           <span className="rounded-full border border-[#E5E9E5] bg-[#F7F8F4] px-2.5 py-0.5 text-[#78847E]">
                             Excluded — stays unconfirmed
                           </span>
                         ) : status.hasInvalidValue ? (
                           <span className="rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-red-800">
-                            Invalid or missing value
+                            Uncertain or invalid value
                           </span>
                         ) : (
                           <span className="rounded-full border border-[#D4E4DC] bg-[#E5EEE7] px-2.5 py-0.5 text-[#283A35]">
-                            Valid — ready to confirm
+                            Extracted — ready to confirm
                           </span>
                         )}
                         {status.hasNormalizationWarning ? (
@@ -1066,34 +1096,38 @@ export function DocumentIntakePage() {
                             OCR normalization warning
                           </span>
                         ) : null}
-                        {status.hasMissingUnit ? (
-                          <span className="rounded-full border border-[#E5E9E5] bg-[#F7F8F4] px-2.5 py-0.5 text-[#52645C]">
-                            Missing unit
-                          </span>
-                        ) : null}
-                        {status.hasMissingReferenceRange ? (
-                          <span className="rounded-full border border-[#E5E9E5] bg-[#F7F8F4] px-2.5 py-0.5 text-[#52645C]">
-                            Missing reference range
-                          </span>
-                        ) : null}
                       </div>
                       {isEditablePendingLab && (
-                        <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#283A35]">
-                          <input
-                            type="checkbox"
-                            checked={isIncluded}
-                            onChange={(event) =>
-                              updateDraftField(draft.key, {
-                                excluded: !event.target.checked,
-                              })
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingRows((current) => ({
+                                ...current,
+                                [draft.key]: !isRowEditing,
+                              }))
                             }
-                          />
-                          Include in confirmation
-                        </label>
+                            className="text-xs font-semibold text-[#3F806F] hover:underline"
+                          >
+                            {isRowEditing ? "Done editing" : "Edit"}
+                          </button>
+                          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#283A35]">
+                            <input
+                              type="checkbox"
+                              checked={isIncluded}
+                              onChange={(event) =>
+                                updateDraftField(draft.key, {
+                                  excluded: !event.target.checked,
+                                })
+                              }
+                            />
+                            Include in confirmation
+                          </label>
+                        </div>
                       )}
                     </div>
 
-                    {isEditablePendingLab ? (
+                    {isEditablePendingLab && isRowEditing ? (
                       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
                         <label className={`${labelClass} lg:col-span-2`}>
                           Test name
@@ -1189,26 +1223,29 @@ export function DocumentIntakePage() {
                         <div>
                           <span className={labelClass}>Test name</span>
                           <p className="mt-1 text-sm">
-                            {draft.test_name || "Not extracted"}
+                            {draft.test_name || "Not available in report"}
                           </p>
                         </div>
                         <div>
                           <span className={labelClass}>Value</span>
                           <p className="mt-1 text-sm">
-                            {draft.value || draft.source_value || "Not extracted"}
-                            {draft.unit ? ` ${draft.unit}` : ""}
+                            {draft.value
+                              ? `${draft.value}${draft.unit ? ` ${draft.unit}` : ""}`
+                              : draft.status
+                                ? `${draft.status}${draft.unit ? ` (${draft.unit})` : ""}`
+                                : "Not available in report"}
                           </p>
                         </div>
                         <div>
                           <span className={labelClass}>Flag / Status</span>
                           <p className="mt-1 text-sm">
-                            {draft.status || "Not provided"}
+                            {draft.status || "None recorded"}
                           </p>
                         </div>
                         <div>
                           <span className={labelClass}>Reference range</span>
                           <p className="mt-1 text-sm">
-                            {draft.reference_range || "Not extracted"}
+                            {draft.reference_range || "Not available in report"}
                           </p>
                         </div>
                       </div>
@@ -1431,9 +1468,7 @@ export function DocumentIntakePage() {
       )}
       <DocumentPreviewModal
         documentId={previewModalOpen && document ? document.document_id : null}
-        displayName={
-          document?.display_name || document?.extraction?.display_name || undefined
-        }
+        displayName={document?.display_name ?? undefined}
         fileName={
           document?.file_name || document?.extraction?.filename || "Uploaded document"
         }

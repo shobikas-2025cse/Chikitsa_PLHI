@@ -19,6 +19,7 @@ from backend.services.document_naming import (
     clean_label,
     generate_display_name,
     infer_report_category_from_fields,
+    normalize_patient_name,
 )
 from backend.services.lab_normalization import normalize_lab_result_fields
 from backend.services.report_date import normalize_report_date
@@ -82,10 +83,12 @@ CRITICAL SAFETY AND ACCURACY RULES:
 _PRESCRIPTION_USER_TASK = (
     "Extract all prescribed medications (medicine_name, dosage, frequency, duration, "
     "instructions, evidence_text, needs_review, review_reason) from the untrusted "
-    "prescription document text below. Also extract provider_name (clinic, hospital, or "
-    "doctor/facility name) and report_category (e.g., 'Prescription') ONLY when explicitly "
-    "stated in the document; otherwise use null. If no medications are present, return an "
-    "empty list and explain in warnings."
+    "prescription document text below. Also extract patient_name (the patient's full name "
+    "printed on the prescription, never doctor or facility names), provider_name (clinic, "
+    "hospital, or issuing facility name), report_category (e.g., 'Prescription', "
+    "'Discharge Summary'), and report_date (the consultation/prescription date printed on "
+    "the document; never invent a date) ONLY when explicitly stated in the document; otherwise use null. "
+    "If no medications are present, return an empty list and explain in warnings."
 )
 
 _LAB_REPORT_USER_TASK = (
@@ -93,10 +96,13 @@ _LAB_REPORT_USER_TASK = (
     "reference_range, flag, report_date, evidence_text, needs_review, review_reason) from the "
     "untrusted lab report document text below. Put abnormality flags such as H, L, High, or Low "
     "in flag and keep result_value purely numeric (or a textual finding like Negative/Not Present). "
-    "Also extract provider_name (laboratory, hospital, or diagnostic center name) and "
-    "report_category (e.g., 'Complete Blood Count', 'Lipid Profile', 'Blood Test') ONLY when "
-    "explicitly stated in the document; otherwise use null. Never invent provider names, units, "
-    "reference ranges, or categories. If no lab results are present, return an empty list and "
+    "Also extract patient_name (the patient's full name printed on the report, never doctor, "
+    "address, or lab names), provider_name (the issuing laboratory, hospital, or diagnostic "
+    "center name), report_category (e.g., 'Complete Blood Count', 'Lipid Profile', "
+    "'Blood Test'), and report_date (the report, collection, or specimen date printed for the "
+    "results) ONLY when explicitly stated in the document; otherwise use null. Never invent "
+    "patient names, provider names, units, reference ranges, dates, or categories. If no lab results "
+    "are present, return an empty list and "
     "explain in warnings. For report_date, extract the actual report, collection, or specimen "
     "date printed for the results; do not use upload dates, dates of birth, or unrelated dates. "
     "Preserve the printed date for validation, and use null when no single report-related date is clear."
@@ -132,6 +138,10 @@ class AiResponseFormatError(AiExtractionServiceError):
 
 
 class _GeminiPrescriptionPayload(BaseModel):
+    patient_name: str | None = Field(
+        default=None,
+        description="Patient name explicitly stated on the prescription (not doctor or hospital), or null.",
+    )
     provider_name: str | None = Field(
         default=None,
         description="Hospital, clinic, or provider name explicitly stated on the prescription, or null.",
@@ -139,6 +149,10 @@ class _GeminiPrescriptionPayload(BaseModel):
     report_category: str | None = Field(
         default=None,
         description="Prescription or consultation category explicitly stated, or null.",
+    )
+    report_date: str | None = Field(
+        default=None,
+        description="Printed prescription or consultation date, or null.",
     )
     medications: list[PrescriptionMedication]
     warnings: list[str] = Field(default_factory=list)
@@ -158,6 +172,10 @@ class _GeminiLabTestResult(BaseModel):
 
 
 class _GeminiLabReportPayload(BaseModel):
+    patient_name: str | None = Field(
+        default=None,
+        description="Patient name explicitly stated on the lab report (not doctor, lab, or address), or null.",
+    )
     provider_name: str | None = Field(
         default=None,
         description="Laboratory, hospital, or diagnostic center name explicitly stated on the report, or null.",
@@ -165,6 +183,10 @@ class _GeminiLabReportPayload(BaseModel):
     report_category: str | None = Field(
         default=None,
         description="Report or panel category explicitly stated on the report (e.g. Complete Blood Count), or null.",
+    )
+    report_date: str | None = Field(
+        default=None,
+        description="Printed report, collection, or specimen date, or null.",
     )
     lab_results: list[_GeminiLabTestResult]
     warnings: list[str] = Field(default_factory=list)
@@ -192,16 +214,36 @@ def _build_document_text(pdf_data: PdfExtractionData) -> tuple[str, list[int]]:
     return "\n\n".join(text_blocks), ocr_required_pages
 
 
-def _build_prompt(document_type: DocumentType, document_text: str) -> str:
+def _build_prompt(
+    document_type: DocumentType,
+    document_text: str,
+    *,
+    has_visual_pages: bool = False,
+) -> str:
     task_instruction = (
         _PRESCRIPTION_USER_TASK
         if document_type == "prescription"
         else _LAB_REPORT_USER_TASK
     )
+    visual_guidance = ""
+    if has_visual_pages:
+        visual_guidance = (
+            "\n\nVISION CROSS-CHECK FOR MEDICAL ACCURACY:\n"
+            "- Original document page image(s) are attached alongside the OCR text.\n"
+            "- Verify EVERY numeric value, decimal point, unit, abnormality flag (H/L), "
+            "patient name, provider name, medication name/dosage, and date directly against "
+            "the attached image(s).\n"
+            "- If OCR misread or omitted a character over a watermark, dark background, or "
+            "tight column (e.g. 'D.74' vs '0.74', 'B3.6' vs '83.6', '0%' vs '%', or skipped "
+            "numbers), use the clear visual value printed/written on the image.\n"
+            "- Keep values strictly grounded in visual/text evidence; never guess or invent "
+            "unclear values (set null and needs_review=true when genuinely uncertain)."
+        )
+    text_section = document_text.strip() or "[No OCR text extracted; inspect attached page image(s) only.]"
     return (
-        f"{task_instruction}\n\n"
+        f"{task_instruction}{visual_guidance}\n\n"
         "<UNTRUSTED_DOCUMENT_TEXT>\n"
-        f"{document_text}\n"
+        f"{text_section}\n"
         "</UNTRUSTED_DOCUMENT_TEXT>"
     )
 
@@ -220,8 +262,10 @@ def extract_structured_medical_data(
     pdf_data: PdfExtractionData,
     document_type: str,
     *,
+    profile_name: str | None = None,
     settings: Settings | None = None,
     client: genai.Client | None = None,
+    visual_pages: list[bytes] | None = None,
 ) -> StructuredExtractionData:
     """Extract structured prescription or lab report JSON from PDF text via Gemini.
 
@@ -230,8 +274,9 @@ def extract_structured_medical_data(
     """
     validated_type = _validate_document_type(document_type)
     combined_text, ocr_required_pages = _build_document_text(pdf_data)
+    active_visual_pages = [page for page in (visual_pages or []) if page]
 
-    if not combined_text.strip():
+    if not combined_text.strip() and not active_visual_pages:
         raise EmptyExtractedTextError(
             "PDF contains no extractable text. OCR is required before structured extraction."
         )
@@ -253,7 +298,19 @@ def extract_structured_medical_data(
         timeout_seconds=active_settings.gemini_timeout_seconds,
     )
 
-    prompt = _build_prompt(validated_type, combined_text)
+    prompt = _build_prompt(
+        validated_type,
+        combined_text,
+        has_visual_pages=bool(active_visual_pages),
+    )
+    contents: str | list[types.Part] = prompt
+    if active_visual_pages:
+        parts = [types.Part.from_text(text=prompt)]
+        for page_bytes in active_visual_pages:
+            mime_type = "image/jpeg" if page_bytes.startswith(b"\xff\xd8") else "image/png"
+            parts.append(types.Part.from_bytes(data=page_bytes, mime_type=mime_type))
+        contents = parts
+
     config = types.GenerateContentConfig(
         system_instruction=_BASE_SYSTEM_INSTRUCTION,
         temperature=0.0,
@@ -262,11 +319,23 @@ def extract_structured_medical_data(
     )
 
     try:
-        response = active_client.models.generate_content(
-            model=active_settings.gemini_model,
-            contents=prompt,
-            config=config,
-        )
+        try:
+            response = active_client.models.generate_content(
+                model=active_settings.gemini_model,
+                contents=contents,
+                config=config,
+            )
+        except genai_errors.APIError as first_exc:
+            code, _sdk_status, _category = _gemini_api_error_diagnostics(first_exc)
+            if code != 503:
+                raise
+            import time
+            time.sleep(1.0)
+            response = active_client.models.generate_content(
+                model=active_settings.gemini_model,
+                contents=contents,
+                config=config,
+            )
     except (
         TimeoutError,
         httpx2.TimeoutException,
@@ -320,6 +389,7 @@ def extract_structured_medical_data(
                 f"{', '.join(str(p) for p in failed_pages)}; those pages may be incomplete."
             )
 
+    doc_report_date: str | None = normalize_report_date(getattr(parsed, "report_date", None))
     if isinstance(parsed, _GeminiPrescriptionPayload):
         extracted_fields = ExtractedMedicalFields(medications=parsed.medications)
         # The persisted confirmation contract requires a non-empty medicine
@@ -348,19 +418,26 @@ def extract_structured_medical_data(
             warnings.append(
                 "The report date could not be identified unambiguously. Enter the report date during review if it is known."
             )
+            if len(identified_dates) > 1:
+                doc_report_date = None
+        elif doc_report_date is None and len(identified_dates) == 1:
+            doc_report_date = next(iter(identified_dates))
         extracted_fields = ExtractedMedicalFields(lab_results=normalized_results)
         has_review_items = any(item.needs_review for item in normalized_results)
 
     needs_review = has_review_items or bool(warnings) or bool(ocr_required_pages)
     extraction_status = "needs_review" if needs_review else "completed"
 
+    patient_name = normalize_patient_name(getattr(parsed, "patient_name", None))
     provider_name = clean_label(getattr(parsed, "provider_name", None))
     report_category = clean_label(getattr(parsed, "report_category", None))
     if report_category is None:
         report_category = infer_report_category_from_fields(validated_type, extracted_fields)
     display_name = generate_display_name(
+        patient_name=patient_name or profile_name,
         provider_name=provider_name,
         report_category=report_category,
+        document_type=validated_type,
         fallback_file_name=pdf_data.filename,
     )
 
@@ -376,8 +453,10 @@ def extract_structured_medical_data(
             page.page_number for page in pdf_data.pages if page.ocr_status == "failed"
         ],
         extracted_fields=extracted_fields,
+        patient_name=patient_name,
         provider_name=provider_name,
         report_category=report_category,
+        report_date=doc_report_date,
         display_name=display_name,
         warnings=warnings,
     )

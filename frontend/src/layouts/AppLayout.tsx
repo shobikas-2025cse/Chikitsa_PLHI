@@ -13,9 +13,16 @@ import {
   Menu,
   ShieldCheck,
   UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../auth';
+import {
+  ActiveProfileProvider,
+  formatProfileDemographics,
+  formatRelationshipLabel,
+  useActiveProfile,
+} from '../modules/health-intelligence/context/ActiveProfileContext';
 
 interface NavItem {
   to: string;
@@ -69,13 +76,25 @@ const healthIntelligenceNavItems: NavItem[] = [
     description: 'Q&A & chat history',
     icon: BotMessageSquare,
   },
+  {
+    to: '/health/profiles',
+    label: 'Family Members',
+    description: 'Manage member profiles',
+    icon: Users,
+  },
 ];
 
-export function AppLayout() {
+function AppLayoutShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const {
+    profiles,
+    activeProfileId,
+    activeProfile,
+    setActiveProfileId,
+  } = useActiveProfile();
 
   const fullName =
     typeof user?.user_metadata?.full_name === 'string' &&
@@ -95,8 +114,58 @@ export function AppLayout() {
     }
   };
 
+  const renderProfileSwitcher = (onNavigate?: () => void) => (
+    <div className="mb-4 rounded-xl border border-[#D4E4DC] bg-[#F7F8F4] p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold tracking-wider text-[#52645C] uppercase">
+          Active Profile
+        </span>
+        <NavLink
+          to="/health/profiles"
+          onClick={onNavigate}
+          className="text-[11px] font-semibold text-[#3F806F] hover:underline"
+        >
+          Manage
+        </NavLink>
+      </div>
+      {profiles.length > 0 ? (
+        <div className="mt-2 space-y-1.5">
+          <select
+            aria-label="Switch active family health profile"
+            value={activeProfileId}
+            onChange={(event) => {
+              setActiveProfileId(event.target.value);
+              onNavigate?.();
+            }}
+            className="w-full rounded-lg border border-[#D8E0DA] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#283A35] focus:border-[#3F806F] focus:outline-none"
+          >
+            {profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.full_name} ({formatRelationshipLabel(profile.relationship)})
+              </option>
+            ))}
+          </select>
+          {activeProfile ? (
+            <p className="truncate text-[11px] text-[#78847E]">
+              {formatProfileDemographics(activeProfile)}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <NavLink
+          to="/health/profiles"
+          onClick={onNavigate}
+          className="mt-1.5 block text-xs font-medium text-[#3F806F] hover:underline"
+        >
+          + Add family health profile
+        </NavLink>
+      )}
+    </div>
+  );
+
   const renderNavLinks = (onNavigate?: () => void) => (
     <nav aria-label="Health intelligence navigation" className="space-y-1">
+      {renderProfileSwitcher(onNavigate)}
       <p className="px-3 pb-1 text-xs font-semibold tracking-wider text-[#78847E] uppercase">
         Health Memory
       </p>
@@ -258,5 +327,13 @@ export function AppLayout() {
         </div>
       </main>
     </div>
+  );
+}
+
+export function AppLayout() {
+  return (
+    <ActiveProfileProvider>
+      <AppLayoutShell />
+    </ActiveProfileProvider>
   );
 }

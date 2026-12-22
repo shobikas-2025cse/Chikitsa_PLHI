@@ -16,6 +16,7 @@ copilot_service = CopilotService()
 class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     session_id: UUID | None = None
+    profile_id: UUID | None = None
 
     @field_validator("question")
     @classmethod
@@ -94,11 +95,14 @@ def chat(
         )
 
     # Generate first. Gemini failures therefore do not create a session or messages.
+    chat_kwargs: dict[str, Any] = {"conversation_history": conversation_history}
+    if request.profile_id is not None:
+        chat_kwargs["profile_id"] = request.profile_id
     result = copilot_service.chat(
         supabase,
         user_id,
         request.question,
-        conversation_history=conversation_history,
+        **chat_kwargs,
     )
     created_session = request.session_id is None
     session_id = request.session_id

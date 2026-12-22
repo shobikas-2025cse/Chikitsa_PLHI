@@ -29,9 +29,14 @@ export interface PrescriptionComparisonResponse {
   count: number;
 }
 
-export async function fetchConfirmedPrescriptions(): Promise<ConfirmedPrescriptionSummary[]> {
+export async function fetchConfirmedPrescriptions(
+  profileId?: string
+): Promise<ConfirmedPrescriptionSummary[]> {
   const { data } = await apiClient.get<{ prescriptions: ConfirmedPrescriptionSummary[] }>(
-    '/comparison/prescriptions'
+    '/comparison/prescriptions',
+    {
+      params: profileId ? { profile_id: profileId } : undefined,
+    }
   );
   return data.prescriptions;
 }

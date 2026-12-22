@@ -10,6 +10,10 @@ import {
   PageHeader,
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
+import {
+  formatProfileDemographics,
+  useActiveProfile,
+} from '../context/ActiveProfileContext';
 import { ReportComparisonFeature } from '../components/ReportComparisonFeature';
 import { PrescriptionComparisonFeature } from '../components/PrescriptionComparisonFeature';
 import { listMedicalDocuments } from '../services/documentService';
@@ -23,18 +27,19 @@ import {
 
 export function HealthComparisonPage() {
   useDocumentTitle('Report Comparison');
+  const { activeProfileId, activeProfile } = useActiveProfile();
 
   const reportsQuery = useQuery({
-    queryKey: ['health-intelligence', 'verified-timeline-reports'],
-    queryFn: fetchVerifiedTimelineReports,
+    queryKey: ['health-intelligence', 'verified-timeline-reports', activeProfileId || 'all'],
+    queryFn: () => fetchVerifiedTimelineReports(activeProfileId || undefined),
   });
   const documentsQuery = useQuery({
-    queryKey: [...HEALTH_INTELLIGENCE_QUERY_KEY, 'documents', 'all'],
-    queryFn: () => listMedicalDocuments(),
+    queryKey: [...HEALTH_INTELLIGENCE_QUERY_KEY, 'documents', activeProfileId || 'all'],
+    queryFn: () => listMedicalDocuments(activeProfileId || undefined),
   });
   const prescriptionsQuery = useQuery({
-    queryKey: ['health-intelligence', 'confirmed-prescriptions'],
-    queryFn: fetchConfirmedPrescriptions,
+    queryKey: ['health-intelligence', 'confirmed-prescriptions', activeProfileId || 'all'],
+    queryFn: () => fetchConfirmedPrescriptions(activeProfileId || undefined),
   });
 
   const unreadyLabDocuments = (documentsQuery.data?.documents ?? []).filter(
@@ -51,7 +56,11 @@ export function HealthComparisonPage() {
     <div className="space-y-6">
       <PageHeader
         title="Report Comparison"
-        subtitle="Compare matching measurements, incompatible units, and unmatched tests between two confirmed laboratory reports."
+        subtitle={
+          activeProfile
+            ? `Longitudinal parameter-wise report comparison for ${activeProfile.full_name} (${formatProfileDemographics(activeProfile)}).`
+            : 'Compare matching measurements across verified laboratory reports without charts or clinical guesses.'
+        }
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Link

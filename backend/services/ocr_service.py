@@ -1,6 +1,7 @@
 """Page-level OCR for PDF pages that PyMuPDF could not read as text."""
 
 from functools import lru_cache
+import os
 from threading import Lock
 from typing import Any
 
@@ -8,65 +9,94 @@ import numpy as np
 import pymupdf
 
 from backend.schemas.documents import ExtractedPage, PdfExtractionData
+from backend.services.ocr_worker import (
+    OCR_CPU_THREADS,
+    OCR_DETECTION_MODEL,
+    OCR_REC_BATCH_SIZE,
+    OCR_RECOGNITION_MODEL,
+    _STARTUP_ENV_DEFAULTS,
+    extract_recognized_text,
+    resize_for_ocr,
+    run_isolated_ocr,
+)
 
-OCR_RENDER_DPI = 200
+OCR_RENDER_DPI = 150
 _engine_lock = Lock()
 
 
 @lru_cache(maxsize=1)
 def _get_ocr_engine() -> Any:
-    """Load PaddleOCR only when an OCR-required page is encountered."""
+    """Load PaddleOCR only when an in-process OCR engine is requested."""
+    for key, value in _STARTUP_ENV_DEFAULTS.items():
+        os.environ.setdefault(key, value)
     from paddleocr import PaddleOCR
 
     return PaddleOCR(
+        text_detection_model_name=OCR_DETECTION_MODEL,
+        text_recognition_model_name=OCR_RECOGNITION_MODEL,
+        text_recognition_batch_size=OCR_REC_BATCH_SIZE,
         use_doc_orientation_classify=False,
         use_doc_unwarping=False,
         use_textline_orientation=False,
         engine="paddle",
         enable_mkldnn=False,
+        cpu_threads=OCR_CPU_THREADS,
     )
 
 
-def _get_result_data(result: Any) -> dict[str, Any]:
-    value = getattr(result, "json", None)
-    if callable(value):
-        value = value()
-    if isinstance(value, dict):
-        nested = value.get("res")
-        return nested if isinstance(nested, dict) else value
-    if isinstance(result, dict):
-        nested = result.get("res")
-        return nested if isinstance(nested, dict) else result
-    return {}
+_DEFAULT_GET_OCR_ENGINE = _get_ocr_engine
 
 
 def _recognized_text(results: Any) -> str:
-    if results is None:
-        return ""
-    if not isinstance(results, (list, tuple)):
-        results = [results]
-
-    lines: list[str] = []
-    for result in results:
-        data = _get_result_data(result)
-        texts = data.get("rec_texts", [])
-        if isinstance(texts, (list, tuple)):
-            lines.extend(str(text).strip() for text in texts if str(text).strip())
-        elif isinstance(texts, str) and texts.strip():
-            lines.append(texts.strip())
-        elif isinstance(data.get("rec_text"), str) and data["rec_text"].strip():
-            lines.append(data["rec_text"].strip())
-    return "\n".join(lines)
+    return extract_recognized_text(results)
 
 
-def _run_page_ocr(engine: Any, page: pymupdf.Page) -> str:
-    pixmap = page.get_pixmap(dpi=OCR_RENDER_DPI, alpha=False)
+def _render_page_rgb(page: pymupdf.Page, *, dpi: int = OCR_RENDER_DPI) -> np.ndarray:
+    pixmap = page.get_pixmap(dpi=dpi, alpha=False)
     image = np.frombuffer(pixmap.samples, dtype=np.uint8).reshape(
         pixmap.height, pixmap.width, pixmap.n
     )
     if pixmap.n == 4:
         image = image[:, :, :3]
-    return _recognized_text(engine.predict(np.ascontiguousarray(image)))
+    return np.ascontiguousarray(image)
+
+
+def render_pdf_pages_rgb(
+    pdf_bytes: bytes,
+    page_numbers: list[int] | None = None,
+    *,
+    dpi: int = 200,
+    max_pages: int = 4,
+) -> list[tuple[int, np.ndarray]]:
+    """Render selected 1-based PDF pages to contiguous RGB arrays for recovery passes."""
+    rendered: list[tuple[int, np.ndarray]] = []
+    try:
+        pdf = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except Exception:
+        return rendered
+    try:
+        target_pages = page_numbers or list(range(1, pdf.page_count + 1))
+        for page_number in target_pages[:max_pages]:
+            if 1 <= page_number <= pdf.page_count:
+                rendered.append(
+                    (page_number, _render_page_rgb(pdf.load_page(page_number - 1), dpi=dpi))
+                )
+    finally:
+        pdf.close()
+    return rendered
+
+
+def _run_page_ocr(
+    engine: Any,
+    page: pymupdf.Page,
+    *,
+    dpi: int = OCR_RENDER_DPI,
+    high_detail: bool = False,
+) -> str:
+    image = _render_page_rgb(page, dpi=dpi)
+    if engine is None:
+        return run_isolated_ocr(image, high_detail=True) if high_detail else run_isolated_ocr(image)
+    return _recognized_text(engine.predict(resize_for_ocr(image)))
 
 
 def extract_ocr_text(
@@ -102,23 +132,30 @@ def extract_ocr_text(
 
     try:
         active_engine = engine
+        use_isolated_worker = False
         if active_engine is None:
-            try:
-                with _engine_lock:
-                    active_engine = _get_ocr_engine()
-            except Exception:
-                active_engine = None
+            if _get_ocr_engine is _DEFAULT_GET_OCR_ENGINE:
+                use_isolated_worker = True
+            else:
+                try:
+                    with _engine_lock:
+                        active_engine = _get_ocr_engine()
+                except Exception:
+                    active_engine = None
 
         for page_number in sorted(required_pages):
             page_result = mutable_pages[page_number]
-            if active_engine is None:
+            if not use_isolated_worker and active_engine is None:
                 mutable_pages[page_number] = page_result.model_copy(
                     update={"ocr_status": "failed"}
                 )
                 continue
             try:
                 rendered_page = pdf.load_page(page_number - 1)
-                ocr_text = _run_page_ocr(active_engine, rendered_page)
+                ocr_text = _run_page_ocr(
+                    None if use_isolated_worker else active_engine,
+                    rendered_page,
+                )
                 merged_text = "\n".join(
                     part for part in (page_result.text.strip(), ocr_text.strip()) if part
                 )

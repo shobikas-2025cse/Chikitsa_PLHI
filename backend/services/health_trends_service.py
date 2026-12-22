@@ -2,6 +2,7 @@ import math
 import re
 from datetime import date
 from typing import Any, Callable
+from uuid import UUID
 
 from fastapi import HTTPException
 
@@ -65,6 +66,7 @@ class HealthTrendsService:
         end_date: date | None = None,
         limit: int = 50,
         offset: int = 0,
+        profile_id: UUID | None = None,
     ) -> dict[str, Any]:
         normalized_test_name = test_name.strip()
         if not normalized_test_name:
@@ -78,7 +80,13 @@ class HealthTrendsService:
                 .select("id", count="exact")
                 .eq("user_id", user_id)
             )
-            profile_ids = list(dict.fromkeys(row["id"] for row in profiles if row.get("id")))
+            owned_ids = list(dict.fromkeys(str(row["id"]) for row in profiles if row.get("id")))
+            if profile_id is not None:
+                if str(profile_id) not in owned_ids:
+                    raise HTTPException(status_code=404, detail="Health profile not found")
+                profile_ids = [str(profile_id)]
+            else:
+                profile_ids = owned_ids
             if not profile_ids:
                 return HealthTrendsService._response(normalized_test_name, [], limit, offset)
 

@@ -668,3 +668,47 @@ test("prescription comparison explains the empty confirmed-history state", () =>
     null,
   );
 });
+
+test("retry extraction passes extended document request timeout", async () => {
+  let capturedConfig;
+  const workflow = createDocumentWorkflow({
+    async post(_url, _data, config) {
+      capturedConfig = config;
+      return { data: pendingLabRetryResponse };
+    },
+  });
+  await workflow.retryExtraction("retry-doc");
+  assert.equal(capturedConfig.timeout, 120_000);
+});
+
+test("textual urine findings, microscopy ranges, and absent hyphens do not block confirmation", () => {
+  const urineExtraction = {
+    ...extraction,
+    extracted_fields: {
+      lab_results: [
+        { test_name: "Urine", parameter: "UROBILINOGEN", result_value: "Within Normal Limits", unit: null, reference_range: "Within normal limits", report_date: null, evidence_text: "UROBILINOGEN Within Normal Limits", needs_review: false, review_reason: null },
+        { test_name: "Urine", parameter: "COLOUR", result_value: "straw-yellow", unit: null, reference_range: "Pale yellow", report_date: null, evidence_text: "COLOUR straw-yellow", needs_review: false, review_reason: null },
+        { test_name: "Urine", parameter: "LEUCOCYTES", result_value: "2 - 4", unit: "/hpf", reference_range: "3 - 5", report_date: null, evidence_text: "LEUCOCYTES 2 - 4 /hpf", needs_review: false, review_reason: null },
+        { test_name: "Urine", parameter: "OTHERS", result_value: "-", unit: null, reference_range: "None", report_date: null, evidence_text: "OTHERS -", needs_review: false, review_reason: null },
+      ],
+      medications: [],
+    },
+  };
+  const drafts = toLabReviewDrafts(urineExtraction);
+  assert.equal(drafts[0].status, "Within Normal Limits");
+  assert.equal(drafts[1].status, "Straw-Yellow");
+  assert.equal(drafts[2].status, "2 - 4");
+  assert.equal(drafts[3].value, "");
+  assert.equal(drafts[3].excluded, true);
+
+  const absentStatus = classifyDraftValidation(drafts[3]);
+  assert.equal(absentStatus.hasUnavailableValue, true);
+
+  const ready = toConfirmationRecords(drafts);
+  assert.equal(ready.error, null);
+  assert.equal(ready.excludedCount, 1);
+  assert.equal(ready.records.length, 3);
+  assert.equal(ready.records[0].status, "Within Normal Limits");
+  assert.equal(ready.records[1].status, "Straw-Yellow");
+  assert.equal(ready.records[2].status, "2 - 4");
+});

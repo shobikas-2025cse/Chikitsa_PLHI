@@ -1,4 +1,4 @@
-﻿import axios, { AxiosError, AxiosInstance } from 'axios';
+import axios, { AxiosError, AxiosInstance } from 'axios';
 import { getAccessToken } from '../auth/accessTokenProvider';
 export { setAccessTokenProvider, type AccessTokenProvider } from '../auth/accessTokenProvider';
 
@@ -17,7 +17,7 @@ export interface ApiErrorPayload {
 
 export const apiClient: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15000,
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
     Accept: 'application/json',

@@ -8,7 +8,8 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from backend.schemas.documents import ExtractedPage, PdfExtractionData
-from backend.services.ocr_service import _get_ocr_engine, _recognized_text, _engine_lock
+from backend.services import ocr_service
+from backend.services.ocr_worker import run_isolated_ocr
 
 MAX_IMAGE_PIXELS = 40_000_000
 SUPPORTED_IMAGE_EXTENSIONS: dict[str, set[str]] = {
@@ -72,11 +73,14 @@ def extract_text_from_image(
         pages=[page],
     )
     try:
-        active_engine = engine
-        if active_engine is None:
-            with _engine_lock:
-                active_engine = _get_ocr_engine()
-        text = _recognized_text(active_engine.predict(image_array))
+        if engine is not None:
+            text = ocr_service._recognized_text(engine.predict(image_array))
+        elif ocr_service._get_ocr_engine is not ocr_service._DEFAULT_GET_OCR_ENGINE:
+            with ocr_service._engine_lock:
+                active_engine = ocr_service._get_ocr_engine()
+            text = ocr_service._recognized_text(active_engine.predict(image_array))
+        else:
+            text = run_isolated_ocr(image_array)
         result_page = page.model_copy(update={"text": text, "ocr_status": "completed"})
         return extraction.model_copy(
             update={"extraction_status": "completed", "pages": [result_page]}

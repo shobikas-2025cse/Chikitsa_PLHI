@@ -5,6 +5,7 @@ from backend.schemas.documents import ExtractedPage, PdfExtractionData
 MAX_PDF_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 PDF_MAGIC_HEADER = b"%PDF-"
 MIN_PAGE_NON_WHITESPACE_CHARS = 20
+MIN_SPARSE_IMAGE_PAGE_CHARS = 120
 
 
 class PdfValidationError(Exception):
@@ -59,8 +60,11 @@ def extract_text_from_pdf(pdf_bytes: bytes, filename: str = "document.pdf") -> P
         for page_index in range(total_pages):
             page = doc.load_page(page_index)
             extracted_text = (page.get_text("text") or "").strip()
+            non_ws_len = _count_non_whitespace(extracted_text)
+            has_images = bool(page.get_images(full=False))
             page_ocr_required = (
-                _count_non_whitespace(extracted_text) < MIN_PAGE_NON_WHITESPACE_CHARS
+                non_ws_len < MIN_PAGE_NON_WHITESPACE_CHARS
+                or (has_images and non_ws_len < MIN_SPARSE_IMAGE_PAGE_CHARS)
             )
             pages.append(
                 ExtractedPage(

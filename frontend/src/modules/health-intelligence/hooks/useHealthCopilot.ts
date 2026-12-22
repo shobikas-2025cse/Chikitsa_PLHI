@@ -13,7 +13,7 @@ const SESSIONS_QUERY_KEY = ['health-intelligence', 'assistant-sessions'] as cons
 const sessionHistoryKey = (sessionId: string | null) =>
   ['health-intelligence', 'assistant-session', sessionId] as const;
 
-export function useHealthCopilot() {
+export function useHealthCopilot(profileId?: string) {
   const queryClient = useQueryClient();
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [lastChatResponse, setLastChatResponse] =
@@ -60,7 +60,7 @@ export function useHealthCopilot() {
     }: {
       question: string;
       sessionId: string | null;
-    }) => sendCopilotChat(question, sessionId),
+    }) => sendCopilotChat(question, sessionId, profileId),
     onSuccess: async (response) => {
       setActiveSessionId(response.session_id);
       setLastChatResponse(response);

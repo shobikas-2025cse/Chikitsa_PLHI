@@ -3,7 +3,9 @@ import { apiClient } from '../../../services/apiClient';
 import type {
   AssistantChatResponse,
   DashboardSummaryResponse,
+  EligibleComparisonReportsResponse,
   HealthTrendsResponse,
+  MultiReportComparisonResponse,
   RecordsPageResponse,
   ReportComparisonResponse,
   SessionCreateResponse,
@@ -24,8 +26,19 @@ export type {
   ComparisonValueSide,
   DashboardRecentRecord,
   DashboardSummaryResponse,
+  EligibleComparisonReport,
+  EligibleComparisonReportsResponse,
+  FamilyProfile,
+  FamilyProfileListResponse,
   HealthTrendsResponse,
+  LongitudinalTrendType,
+  MultiComparisonCell,
+  MultiComparisonParameterRow,
+  MultiComparisonReportSummary,
+  MultiReportComparisonResponse,
   PaginationMetadata,
+  ReferenceSourceType,
+  ReferenceStatusType,
   ReportComparisonResponse,
   SessionCreateResponse,
   SessionHistoryResponse,
@@ -52,17 +65,27 @@ export function extractApiErrorMessage(
   error: unknown,
   fallback = 'An unexpected error occurred while contacting the health service.'
 ): string {
-  if (error instanceof Error && error.message) return error.message;
+  const rawMessage =
+    error instanceof Error && error.message
+      ? error.message
+      : typeof error === 'object' &&
+          error !== null &&
+          'message' in error &&
+          typeof error.message === 'string' &&
+          error.message.trim()
+        ? error.message
+        : '';
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? error.code
+      : undefined;
   if (
-    typeof error === 'object' &&
-    error !== null &&
-    'message' in error &&
-    typeof error.message === 'string' &&
-    error.message.trim()
+    code === 'ECONNABORTED' ||
+    /timeout of \d+ms exceeded/i.test(rawMessage)
   ) {
-    return error.message;
+    return 'The request timed out while waiting for the health backend. Check that the backend server is running and try again.';
   }
-  return fallback;
+  return rawMessage || fallback;
 }
 
 /** GET /api/v1/dashboard/summary */
@@ -86,14 +109,20 @@ export async function fetchDashboardSummary(
  * Fetch every page from GET /api/v1/records so client-side report grouping,
  * counts, and timeline filters stay complete.
  */
-export async function fetchVerifiedTimelineReports(): Promise<TimelineReport[]> {
+export async function fetchVerifiedTimelineReports(
+  profileId?: string
+): Promise<TimelineReport[]> {
   const allRecords: VerifiedHealthRecord[] = [];
   let offset = 0;
   let total = 0;
 
   do {
     const { data } = await apiClient.get<RecordsPageResponse>('/records', {
-      params: { limit: API_PAGE_SIZE, offset },
+      params: {
+        limit: API_PAGE_SIZE,
+        offset,
+        ...(profileId ? { profile_id: profileId } : {}),
+      },
     });
     const page = data.records.filter((record) => record.verified === true);
     allRecords.push(...page);
@@ -147,12 +176,55 @@ export async function fetchReportComparison(
   return data;
 }
 
+export interface FetchEligibleComparisonReportsParams {
+  from_month?: string;
+  to_month?: string;
+  profile_id?: string;
+  document_type?: string;
+}
+
+/** GET /api/v1/comparison/reports */
+export async function fetchEligibleComparisonReports(
+  params: FetchEligibleComparisonReportsParams = {}
+): Promise<EligibleComparisonReportsResponse> {
+  const queryParams: Record<string, string> = {};
+  if (params.from_month?.trim()) queryParams.from_month = params.from_month.trim();
+  if (params.to_month?.trim()) queryParams.to_month = params.to_month.trim();
+  if (params.profile_id?.trim()) queryParams.profile_id = params.profile_id.trim();
+  if (params.document_type?.trim() && params.document_type.trim() !== 'all') {
+    queryParams.document_type = params.document_type.trim();
+  }
+  const { data } = await apiClient.get<EligibleComparisonReportsResponse>(
+    '/comparison/reports',
+    { params: queryParams }
+  );
+  return data;
+}
+
+/** POST /api/v1/comparison/multi */
+export async function fetchMultiReportComparison(params: {
+  documentIds: string[];
+  profileId?: string;
+  tolerancePercent?: number;
+}): Promise<MultiReportComparisonResponse> {
+  const { data } = await apiClient.post<MultiReportComparisonResponse>(
+    '/comparison/multi',
+    {
+      document_ids: params.documentIds,
+      ...(params.profileId ? { profile_id: params.profileId } : {}),
+      tolerance_percent: params.tolerancePercent ?? 0,
+    }
+  );
+  return data;
+}
+
 export interface FetchHealthTrendsParams {
   test_name: string;
   start_date?: string;
   end_date?: string;
   limit?: number;
   offset?: number;
+  profile_id?: string;
 }
 
 /** GET /api/v1/trends */
@@ -166,6 +238,7 @@ export async function fetchHealthTrends(
   };
   if (params.start_date) queryParams.start_date = params.start_date;
   if (params.end_date) queryParams.end_date = params.end_date;
+  if (params.profile_id) queryParams.profile_id = params.profile_id;
 
   const { data } = await apiClient.get<HealthTrendsResponse>('/trends', {
     params: queryParams,
@@ -176,13 +249,15 @@ export async function fetchHealthTrends(
 /** POST /api/v1/assistant/chat */
 export async function sendCopilotChat(
   question: string,
-  sessionId: string | null = null
+  sessionId: string | null = null,
+  profileId?: string
 ): Promise<AssistantChatResponse> {
   const { data } = await apiClient.post<AssistantChatResponse>(
     '/assistant/chat',
     {
       question: question.trim(),
       session_id: sessionId,
+      ...(profileId ? { profile_id: profileId } : {}),
     }
   );
   return data;

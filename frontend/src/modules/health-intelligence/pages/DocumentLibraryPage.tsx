@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate } from 'react-router-dom';
 import {
@@ -24,6 +24,7 @@ import {
   PageHeader,
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
+import { useActiveProfile } from '../context/ActiveProfileContext';
 import { DocumentPreviewModal } from '../components/DocumentPreviewModal';
 import { formatDateTime, formatReportDate } from '../components/recordDisplayUtils';
 import {
@@ -66,8 +67,12 @@ export function DocumentLibraryPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const { activeProfileId } = useActiveProfile();
 
-  const [selectedProfileId, setSelectedProfileId] = useState('');
+  const [selectedProfileId, setSelectedProfileId] = useState(activeProfileId || '');
+  useEffect(() => {
+    setSelectedProfileId(activeProfileId || '');
+  }, [activeProfileId]);
   const [typeFilter, setTypeFilter] = useState<'all' | 'lab' | 'prescription'>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | DocumentConfirmationStatus>('all');
   const [previewDoc, setPreviewDoc] = useState<DocumentLifecycleSummary | null>(null);

@@ -345,6 +345,96 @@ class ReportComparisonEndpointTests(unittest.TestCase):
         self.assertEqual(rows["Neutrophils"]["difference"], 4)
         self.assertEqual(rows["Absolute Neutrophil Count"]["kind"], "previous_only")
 
+    def test_eligible_reports_month_range_filtering_chronology_and_validation(self):
+        third_doc = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        undated_doc = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        outside_doc = "12121212-1212-4121-8121-121212121212"
+        p1_uuid = "aaaaaaaa-1111-4111-8111-111111111111"
+        p1_doc = "bbbbbbbb-1111-4111-8111-111111111111"
+
+        self.db.tables["health_profiles"][0]["full_name"] = "Sethukamal"
+        self.db.tables["health_profiles"][2]["full_name"] = "Family Member"
+        self.db.tables["health_profiles"].append({"id": p1_uuid, "user_id": USER, "full_name": "Sethukamal"})
+        self.db.tables["medical_documents"].extend(
+            [
+                {
+                    "id": third_doc,
+                    "profile_id": "p1",
+                    "file_name": "march.pdf",
+                    "document_type": "lab_report",
+                    "report_date": "2025-03-15",
+                    "extracted_data": {"provider_name": "Bioline Laboratory", "report_category": "CBC"},
+                },
+                {
+                    "id": p1_doc,
+                    "profile_id": p1_uuid,
+                    "file_name": "scoped.pdf",
+                    "document_type": "lab_report",
+                    "report_date": "2025-02-20",
+                    "extracted_data": {"provider_name": "Bioline Laboratory", "report_category": "CBC"},
+                },
+                {
+                    "id": undated_doc,
+                    "profile_id": "p1",
+                    "file_name": "undated.pdf",
+                    "document_type": "lab_report",
+                    "report_date": None,
+                    "created_at": "2025-02-10T00:00:00Z",
+                },
+                {
+                    "id": outside_doc,
+                    "profile_id": "p1",
+                    "file_name": "june.pdf",
+                    "document_type": "lab_report",
+                    "report_date": "2025-06-20",
+                },
+            ]
+        )
+        self.db.tables["health_records"].extend(
+            [
+                {"id": "r-third", "document_id": third_doc, "test_name": "Glucose", "value": 95, "unit": "mg/dL", "verified": True},
+                {"id": "r-p1-doc", "document_id": p1_doc, "test_name": "Glucose", "value": 91, "unit": "mg/dL", "verified": True},
+                {"id": "r-undated", "document_id": undated_doc, "test_name": "Glucose", "value": 92, "unit": "mg/dL", "verified": True},
+                {"id": "r-outside", "document_id": outside_doc, "test_name": "Glucose", "value": 105, "unit": "mg/dL", "verified": True},
+                {"id": "r-other-prof", "document_id": OWNED_OTHER_DOC, "test_name": "Glucose", "value": 88, "unit": "mg/dL", "verified": True},
+            ]
+        )
+
+        # Range covering Jan-Mar 2025 includes oldest->newest, excludes undated & June & prescriptions
+        res = self.client.get("/api/v1/comparison/reports?from_month=2025-01&to_month=2025-03")
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual([r["id"] for r in body["reports"]], [PREVIOUS, LATEST, OWNED_OTHER_DOC, p1_doc, third_doc])
+        self.assertEqual(body["excluded_missing_date_count"], 1)
+        self.assertEqual(body["reports"][0]["patient_name"], "Sethukamal")
+        self.assertEqual(body["reports"][4]["display_name"], "Sethukamal – Bioline Laboratory – CBC")
+
+        # Profile filter scopes strictly to one health profile UUID
+        scoped_res = self.client.get(f"/api/v1/comparison/reports?from_month=2025-01&to_month=2025-03&profile_id={p1_uuid}")
+        self.assertEqual(scoped_res.status_code, 200, scoped_res.text)
+        self.assertEqual([r["id"] for r in scoped_res.json()["reports"]], [p1_doc])
+
+        # Empty period returns empty list cleanly
+        empty_range = self.client.get("/api/v1/comparison/reports?from_month=2026-01&to_month=2026-03")
+        self.assertEqual(empty_range.status_code, 200)
+        self.assertEqual(empty_range.json()["reports"], [])
+        self.assertEqual(empty_range.json()["count"], 0)
+        self.assertEqual(empty_range.json()["excluded_missing_date_count"], 1)
+
+        # Invalid month range and incompatible prescription type are rejected with 422
+        self.assertEqual(
+            self.client.get("/api/v1/comparison/reports?from_month=2025-05&to_month=2025-02").status_code,
+            422,
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/comparison/reports?from_month=2025-13").status_code,
+            422,
+        )
+        self.assertEqual(
+            self.client.get("/api/v1/comparison/reports?document_type=prescription").status_code,
+            422,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

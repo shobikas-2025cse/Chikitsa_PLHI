@@ -3,6 +3,7 @@ import logging
 import re
 import time
 from typing import Any, Callable
+from uuid import UUID
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -138,6 +139,7 @@ class CopilotService:
         question: str,
         *,
         conversation_history: list[dict[str, str]] | None = None,
+        profile_id: UUID | None = None,
     ) -> dict[str, Any]:
         settings = get_settings()
         configured_key = settings.gemini_api_key
@@ -151,7 +153,7 @@ class CopilotService:
         # Reuse the existing explicit profile -> document -> verified record scoping.
         try:
             records, _ = HealthTimelineService.get_verified_records(
-                supabase, user_id, limit=MAX_CONTEXT_RECORDS, offset=0
+                supabase, user_id, limit=MAX_CONTEXT_RECORDS, offset=0, profile_id=profile_id
             )
         except HTTPException as exc:
             logger.warning("copilot_failure category=record_retrieval status=%s", exc.status_code)
@@ -162,9 +164,15 @@ class CopilotService:
                 lambda: supabase.table("health_profiles")
                 .select("id", count="exact").eq("user_id", user_id)
             )
-            profile_ids = list(dict.fromkeys(
-                row["id"] for row in profile_rows if row.get("id")
+            owned_profile_ids = list(dict.fromkeys(
+                str(row["id"]) for row in profile_rows if row.get("id")
             ))
+            if profile_id is not None:
+                if str(profile_id) not in owned_profile_ids:
+                    raise HTTPException(status_code=404, detail="Health profile not found")
+                profile_ids = [str(profile_id)]
+            else:
+                profile_ids = owned_profile_ids
             confirmed_prescriptions: list[dict[str, Any]] = []
             for profile_batch in _chunks(profile_ids, ID_BATCH_SIZE):
                 confirmed_prescriptions.extend(_fetch_all_pages(

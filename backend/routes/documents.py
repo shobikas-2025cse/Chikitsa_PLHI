@@ -35,7 +35,11 @@ from backend.schemas.documents import (
     UpdateLabReviewResultsRequest,
     UpdateLabReviewResultsResponse,
 )
-from backend.services.document_naming import sanitize_original_filename
+from backend.services.document_naming import (
+    generate_display_name,
+    infer_report_category_from_fields,
+    sanitize_original_filename,
+)
 from backend.services.document_persistence_service import (
     DOCUMENT_TYPES,
     PersistenceError,
@@ -68,24 +72,101 @@ from backend.services.ocr_service import extract_ocr_text
 from backend.services.image_extractor import (
     ImageValidationError, decode_image, extract_text_from_image,
 )
+from backend.services.missing_field_recovery import (
+    prepare_visual_page_bytes,
+    recover_missing_fields,
+)
 
 from uuid import UUID
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 
+_DEFAULT_EXTRACT_STRUCTURED = extract_structured_medical_data
+_DEFAULT_RECOVER_MISSING_FIELDS = recover_missing_fields
+
+
+def _should_run_recovery() -> bool:
+    return (
+        extract_structured_medical_data is _DEFAULT_EXTRACT_STRUCTURED
+        or recover_missing_fields is not _DEFAULT_RECOVER_MISSING_FIELDS
+    )
+
+
+async def _run_structured_extraction_for_document(
+    *,
+    pdf_data: PdfExtractionData,
+    normalized_type: str,
+    document_bytes: bytes,
+    file_extension: str,
+) -> StructuredExtractionData:
+    """Run structured extraction with visual cross-checking for images and scanned PDFs."""
+    if extract_structured_medical_data is not _DEFAULT_EXTRACT_STRUCTURED:
+        return await run_in_threadpool(
+            extract_structured_medical_data,
+            pdf_data,
+            normalized_type,
+        )
+
+    visual_pages = await run_in_threadpool(
+        prepare_visual_page_bytes,
+        pdf_data=pdf_data,
+        document_bytes=document_bytes,
+        file_extension=file_extension,
+    )
+    if visual_pages:
+        return await run_in_threadpool(
+            lambda: extract_structured_medical_data(
+                pdf_data,
+                normalized_type,
+                visual_pages=visual_pages,
+            )
+        )
+    return await run_in_threadpool(
+        extract_structured_medical_data,
+        pdf_data,
+        normalized_type,
+    )
+
+
 def _extracted_report_date(extraction: StructuredExtractionData) -> str | None:
     """Return one normalized report date; never substitute an upload date."""
+    doc_date = normalize_report_date(getattr(extraction, "report_date", None))
     if extraction.document_type != "lab_report":
-        return None
+        return doc_date
     raw_dates = {
         normalize_report_date(item.report_date)
         for item in extraction.extracted_fields.lab_results
         if isinstance(item.report_date, str) and item.report_date.strip()
     }
-    if None in raw_dates or len(raw_dates) != 1:
+    if None in raw_dates or len(raw_dates) > 1:
         return None
-    return next(iter(raw_dates))
+    if len(raw_dates) == 1:
+        return next(iter(raw_dates))
+    return doc_date
+
+def _with_resolved_display_name(
+    extracted: StructuredExtractionData,
+    *,
+    profile_name: str | None,
+    fallback_file_name: str,
+) -> tuple[StructuredExtractionData, str]:
+    """Compute canonical Patient – Provider – Document Type display_name cleanly."""
+    category = extracted.report_category or infer_report_category_from_fields(
+        extracted.document_type,
+        extracted.extracted_fields,
+    )
+    display_name = generate_display_name(
+        patient_name=extracted.patient_name or profile_name,
+        provider_name=extracted.provider_name,
+        report_category=category,
+        document_type=extracted.document_type,
+        fallback_file_name=fallback_file_name,
+    )
+    if extracted.display_name != display_name:
+        extracted = extracted.model_copy(update={"display_name": display_name})
+    return extracted, display_name
+
 
 _ALLOWED_PDF_CONTENT_TYPES = {
     "application/pdf",
@@ -321,7 +402,9 @@ async def upload_and_extract_document(
         raise HTTPException(status_code=413, detail=str(exc)) from exc
 
     try:
-        require_owned_profile(supabase, profile_id, user["id"])
+        profile_name = await run_in_threadpool(
+            require_owned_profile, supabase, profile_id, user["id"]
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -347,15 +430,22 @@ async def upload_and_extract_document(
     except PersistenceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    # STEP 2: Extract the document.
-    if not any(page.text.strip() for page in pdf_data.pages):
+    # STEP 2: Extract the document, then run targeted missing-field recovery if needed.
+    ocr_failed = any(getattr(page, "ocr_status", None) == "failed" for page in pdf_data.pages)
+    can_extract_visually = (
+        extract_structured_medical_data is _DEFAULT_EXTRACT_STRUCTURED
+        and file_extension != ".pdf"
+        and not ocr_failed
+    )
+    if not any(page.text.strip() for page in pdf_data.pages) and not can_extract_visually:
         extracted = _reviewable_empty_extraction(pdf_data, normalized_type)
     else:
         try:
-            extracted = await run_in_threadpool(
-                extract_structured_medical_data,
-                pdf_data,
-                normalized_type,
+            extracted = await _run_structured_extraction_for_document(
+                pdf_data=pdf_data,
+                normalized_type=normalized_type,
+                document_bytes=document_bytes,
+                file_extension=file_extension,
             )
         except (
             AiConfigurationError,
@@ -378,9 +468,23 @@ async def upload_and_extract_document(
                 extraction=None,
             )
 
+    if _should_run_recovery():
+        extracted = await run_in_threadpool(
+            recover_missing_fields,
+            extraction=extracted,
+            pdf_data=pdf_data,
+            document_bytes=document_bytes,
+            file_extension=file_extension,
+            profile_name=profile_name,
+        )
+
     # STEP 3: Save extraction and enable the existing review workflow.
     report_date = _extracted_report_date(extracted)
-    display_name = extracted.display_name or filename
+    extracted, display_name = _with_resolved_display_name(
+        extracted,
+        profile_name=profile_name,
+        fallback_file_name=filename,
+    )
     try:
         await run_in_threadpool(
             update_document_extraction,
@@ -583,14 +687,21 @@ async def retry_document_extraction(
 
     normalized_type = document["document_type"]
 
-    if not any(page.text.strip() for page in pdf_data.pages):
+    ocr_failed = any(getattr(page, "ocr_status", None) == "failed" for page in pdf_data.pages)
+    can_extract_visually = (
+        extract_structured_medical_data is _DEFAULT_EXTRACT_STRUCTURED
+        and extension != ".pdf"
+        and not ocr_failed
+    )
+    if not any(page.text.strip() for page in pdf_data.pages) and not can_extract_visually:
         extracted = _reviewable_empty_extraction(pdf_data, normalized_type)
     else:
         try:
-            extracted = await run_in_threadpool(
-                extract_structured_medical_data,
-                pdf_data,
-                normalized_type,
+            extracted = await _run_structured_extraction_for_document(
+                pdf_data=pdf_data,
+                normalized_type=normalized_type,
+                document_bytes=document_bytes,
+                file_extension=extension,
             )
         except (
             AiConfigurationError,
@@ -613,7 +724,27 @@ async def retry_document_extraction(
             )
 
     report_date = _extracted_report_date(extracted)
-    display_name = extracted.display_name or filename
+    profile_name = await run_in_threadpool(
+        require_owned_profile,
+        supabase,
+        UUID(str(document["profile_id"])),
+        user["id"],
+    )
+    if _should_run_recovery():
+        extracted = await run_in_threadpool(
+            recover_missing_fields,
+            extraction=extracted,
+            pdf_data=pdf_data,
+            document_bytes=document_bytes,
+            file_extension=extension,
+            profile_name=profile_name,
+        )
+    report_date = _extracted_report_date(extracted)
+    extracted, display_name = _with_resolved_display_name(
+        extracted,
+        profile_name=profile_name,
+        fallback_file_name=filename,
+    )
     try:
         await run_in_threadpool(
             update_document_extraction,

@@ -22,10 +22,15 @@ class DashboardService:
         try:
             profiles = _fetch_all_pages(
                 lambda: supabase.table("health_profiles")
-                .select("id", count="exact")
+                .select("id, full_name", count="exact")
                 .eq("user_id", user_id)
             )
-            owned_profile_ids = list(dict.fromkeys(row["id"] for row in profiles if row.get("id")))
+            profile_names = {
+                str(row["id"]): row.get("full_name")
+                for row in profiles
+                if row.get("id")
+            }
+            owned_profile_ids = list(profile_names)
             if profile_id is not None:
                 if str(profile_id) not in {str(pid) for pid in owned_profile_ids}:
                     raise HTTPException(status_code=404, detail="Health profile not found")
@@ -109,7 +114,10 @@ class DashboardService:
                 "source_document": {
                     "id": document.get("id"),
                     "file_name": document.get("file_name"),
-                    "display_name": resolve_document_display_name(document),
+                    "display_name": resolve_document_display_name(
+                        document,
+                        profile_name=profile_names.get(str(document.get("profile_id"))),
+                    ),
                     "document_type": document.get("document_type"),
                 },
             })

@@ -22,6 +22,10 @@ import {
   StatusBadge,
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
+import {
+  formatProfileDemographics,
+  useActiveProfile,
+} from '../context/ActiveProfileContext';
 import { ReportComparisonFeature } from '../components/ReportComparisonFeature';
 import { documentWorkflow } from '../services/documentService';
 import {
@@ -183,6 +187,7 @@ function ReportCard({ report }: { report: TimelineReport }) {
 
 export function HealthTimelinePage() {
   useDocumentTitle('Health Timeline');
+  const { activeProfileId, activeProfile } = useActiveProfile();
   const [activeView, setActiveView] = useState<'timeline' | 'compare'>('timeline');
   const [filtersOpen, setFiltersOpen] = useState(true);
   const [startDate, setStartDate] = useState('');
@@ -191,8 +196,8 @@ export function HealthTimelinePage() {
   const [offset, setOffset] = useState(0);
 
   const reportsQuery = useQuery({
-    queryKey: ['health-intelligence', 'verified-timeline-reports'],
-    queryFn: fetchVerifiedTimelineReports,
+    queryKey: ['health-intelligence', 'verified-timeline-reports', activeProfileId || 'all'],
+    queryFn: () => fetchVerifiedTimelineReports(activeProfileId || undefined),
   });
 
   const reports = reportsQuery.data ?? EMPTY_REPORTS;
@@ -247,7 +252,11 @@ export function HealthTimelinePage() {
     <div className="space-y-6">
       <PageHeader
         title="Health Timeline"
-        subtitle="Chronological verified health reports grouped by source document."
+        subtitle={
+          activeProfile
+            ? `Chronological verified health reports for ${activeProfile.full_name} (${formatProfileDemographics(activeProfile)}).`
+            : 'Chronological verified health reports grouped by source document.'
+        }
         actions={
           <Link
             to="/health/copilot"

@@ -168,10 +168,10 @@ def require_owned_profile(
     client: Any,
     profile_id: UUID,
     user_id: str,
-) -> None:
+) -> str | None:
     rows = _data(
         client.table("health_profiles")
-        .select("id")
+        .select("id, full_name")
         .eq("id", str(profile_id))
         .eq("user_id", user_id)
         .limit(1)
@@ -180,6 +180,7 @@ def require_owned_profile(
 
     if not rows:
         raise LookupError("Health profile not found")
+    return rows[0].get("full_name")
 
 
 _PLAIN_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
@@ -912,7 +913,7 @@ def _build_document_lifecycle_summary(
         "profile_name": profile_name,
         "document_type": document.get("document_type") or "lab_report",
         "file_name": document.get("file_name") or "Unnamed document",
-        "display_name": resolve_document_display_name(document),
+        "display_name": resolve_document_display_name(document, profile_name=profile_name),
         "file_format": _detect_file_format(document.get("file_name"), storage_path),
         "storage_path": storage_path if has_original_file else None,
         "has_original_file": has_original_file,
@@ -1241,12 +1242,17 @@ def recover_user_document(
         document["extraction_status"] = "pending"
         actions_taken.append("Reset incomplete extraction state to pending so extraction can be retried.")
 
-    if not clean_label(document.get("display_name")):
-        resolved_name = resolve_document_display_name(document)
-        if resolved_name:
-            updates["display_name"] = resolved_name
-            document["display_name"] = resolved_name
-            actions_taken.append("Populated document display name from available metadata.")
+    resolved_name = resolve_document_display_name(document, profile_name=profile_name)
+    current_name = clean_label(document.get("display_name"))
+    is_user_edited = isinstance(extracted_data, dict) and extracted_data.get("display_name_edited") is True
+    if resolved_name and not is_user_edited and resolved_name != current_name:
+        updates["display_name"] = resolved_name
+        document["display_name"] = resolved_name
+        if isinstance(extracted_data, dict):
+            updated_extracted = {**(updates.get("extracted_data") or extracted_data), "display_name": resolved_name}
+            updates["extracted_data"] = updated_extracted
+            document["extracted_data"] = updated_extracted
+        actions_taken.append("Populated document display name from available metadata.")
 
     if updates:
         try:
@@ -1303,7 +1309,11 @@ def update_document_display_name(
     updates: dict[str, Any] = {"display_name": cleaned_name}
     extracted = document.get("extracted_data")
     if isinstance(extracted, dict):
-        updates["extracted_data"] = {**extracted, "display_name": cleaned_name}
+        updates["extracted_data"] = {
+            **extracted,
+            "display_name": cleaned_name,
+            "display_name_edited": True,
+        }
 
     try:
         try:

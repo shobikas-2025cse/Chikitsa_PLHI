@@ -6,10 +6,10 @@ import {
   type FetchHealthTrendsParams,
 } from '../services/healthIntelligenceService';
 
-export function useAvailableTrendTestNames() {
+export function useAvailableTrendTestNames(profileId?: string) {
   const reportsQuery = useQuery({
-    queryKey: ['health-intelligence', 'verified-timeline-reports'],
-    queryFn: fetchVerifiedTimelineReports,
+    queryKey: ['health-intelligence', 'verified-timeline-reports', profileId ?? 'all'],
+    queryFn: () => fetchVerifiedTimelineReports(profileId),
   });
 
   const testNames = useMemo(() => {

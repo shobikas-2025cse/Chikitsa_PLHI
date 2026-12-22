@@ -41,8 +41,10 @@ export interface StructuredDocumentExtraction {
     lab_results: ExtractedLabResult[];
     medications: ExtractedMedication[];
   };
+  patient_name?: string | null;
   provider_name?: string | null;
   report_category?: string | null;
+  report_date?: string | null;
   display_name?: string | null;
   warnings: string[];
 }
@@ -128,6 +130,7 @@ export interface LabReviewCorrectionPayload {
 export interface DraftValidationSummary {
   valueError: string | null;
   hasInvalidValue: boolean;
+  hasUnavailableValue: boolean;
   hasMissingUnit: boolean;
   hasMissingReferenceRange: boolean;
   hasNormalizationWarning: boolean;
@@ -279,7 +282,23 @@ const TEXTUAL_FINDINGS: Record<string, string> = {
   normal: "Normal",
   detected: "Detected",
   "not detected": "Not Detected",
+  "within normal limits": "Within Normal Limits",
+  "within normal limit": "Within Normal Limits",
+  "straw-yellow": "Straw-Yellow",
+  "straw yellow": "Straw-Yellow",
+  "pale yellow": "Pale Yellow",
+  yellow: "Yellow",
+  amber: "Amber",
+  clear: "Clear",
+  turbid: "Turbid",
+  occasional: "Occasional",
+  few: "Few",
+  moderate: "Moderate",
+  many: "Many",
 };
+
+const HYPHEN_ABSENT = /^[-–—]+$/;
+const RANGE_READING = /^(\d+(?:\.\d+)?)\s*[-–—]\s*(\d+(?:\.\d+)?)$/;
 
 export function parsePlainNumber(value: string | number | null | undefined): number | null {
   if (typeof value === "number") {
@@ -348,7 +367,7 @@ export function toLabReviewDrafts(
     }
 
     let numericValue = parsePlainNumber(sourceValue);
-    if (numericValue === null && sourceValue) {
+    if (numericValue === null && sourceValue && !HYPHEN_ABSENT.test(sourceValue)) {
       const normalizedSpaces = sourceValue.replace(/\s+/g, " ").trim();
       if (/^0\s*%$/.test(normalizedSpaces)) {
         numericValue = 0;
@@ -392,8 +411,11 @@ export function toLabReviewDrafts(
           warnings.push(`Removed thousands separator from '${normalizedSpaces}'; verify numeric value.`);
         } else {
           const textual = TEXTUAL_FINDINGS[normalizedSpaces.toLowerCase()];
+          const rangeMatch = RANGE_READING.exec(normalizedSpaces);
           if (textual && !flag) {
             flag = textual;
+          } else if (rangeMatch && !flag) {
+            flag = `${rangeMatch[1]} - ${rangeMatch[2]}`;
           }
         }
       }
@@ -410,6 +432,10 @@ export function toLabReviewDrafts(
         ? String(result.reference_max)
         : parsedBounds.max;
 
+    const genuinelyAbsent =
+      numericValue === null &&
+      !flag &&
+      (!sourceValue || HYPHEN_ABSENT.test(sourceValue));
     const dedupedWarning = Array.from(new Set(warnings)).join(" ");
     return {
       key: `lab-result-${index}`,
@@ -426,7 +452,7 @@ export function toLabReviewDrafts(
       needs_review: Boolean(result.needs_review || dedupedWarning),
       review_reason: result.review_reason?.trim() || dedupedWarning,
       normalization_warning: dedupedWarning,
-      excluded: Boolean(result.excluded),
+      excluded: Boolean(result.excluded) || genuinelyAbsent,
     };
   });
 }
@@ -454,9 +480,11 @@ export function classifyDraftValidation(draft: LabReviewDraft): DraftValidationS
     valueError = "Reference minimum cannot exceed maximum.";
   }
 
+  const isUnavailable = !valueText && !statusText;
   return {
     valueError,
     hasInvalidValue: Boolean(valueError),
+    hasUnavailableValue: isUnavailable,
     hasMissingUnit: !draft.unit.trim(),
     hasMissingReferenceRange:
       !draft.reference_min.trim() &&
@@ -621,6 +649,8 @@ export function createDocumentWorkflow(http: DocumentHttpTransport) {
       try {
         const { data } = await http.post<PersistedDocumentResponse>(
           `/documents/${encodeURIComponent(documentId)}/retry-extraction`,
+          undefined,
+          { timeout: DOCUMENT_REQUEST_TIMEOUT_MS },
         );
         const validBase =
           data?.success === true &&

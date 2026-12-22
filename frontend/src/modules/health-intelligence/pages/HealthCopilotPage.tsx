@@ -15,6 +15,10 @@ import {
   PageHeader,
 } from '../../../components';
 import { useDocumentTitle } from '../../../hooks/useDocumentTitle';
+import {
+  formatProfileDemographics,
+  useActiveProfile,
+} from '../context/ActiveProfileContext';
 import { ChatHistorySidebar } from '../components/ChatHistorySidebar';
 import { CopilotMessageBubble } from '../components/CopilotMessageBubble';
 import { CopilotPromptSuggestions } from '../components/CopilotPromptSuggestions';
@@ -32,6 +36,7 @@ const SUGGESTED_QUESTIONS: string[] = [
 
 export function HealthCopilotPage() {
   useDocumentTitle('Personal Copilot');
+  const { activeProfileId, activeProfile } = useActiveProfile();
   const [inputValue, setInputValue] = useState('');
   const {
     activeSessionId,
@@ -42,7 +47,7 @@ export function HealthCopilotPage() {
     deleteSessionMutation,
     sendMutation,
     openSession,
-  } = useHealthCopilot();
+  } = useHealthCopilot(activeProfileId || undefined);
 
   const submitQuestion = async (question: string) => {
     const trimmed = question.trim();
@@ -82,7 +87,11 @@ export function HealthCopilotPage() {
     <div className="space-y-5">
       <PageHeader
         title="Personal Health Copilot"
-        subtitle="Ask questions grounded in your verified health records and revisit saved conversations."
+        subtitle={
+          activeProfile
+            ? `Ask questions grounded in ${activeProfile.full_name}’s verified health records (${formatProfileDemographics(activeProfile)}).`
+            : 'Ask questions grounded in your verified health records and revisit saved conversations.'
+        }
       />
 
       {/* Medical Safety Disclaimer */}

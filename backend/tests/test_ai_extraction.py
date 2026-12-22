@@ -662,3 +662,48 @@ def test_structured_endpoint_gemini_failure_returns_502_without_secrets(
     detail = response.json()["detail"]
     assert secret_key not in detail
     assert "Hemoglobin" not in detail
+
+
+def test_extract_structured_medical_data_attaches_visual_pages_for_multimodal_crosscheck() -> None:
+    payload = {
+        "patient_name": "MRS. KARTHIYAYINI",
+        "provider_name": "SREE SAROPALS CLINIC",
+        "report_category": "Complete Blood Count",
+        "report_date": "20/11/2026",
+        "lab_results": [
+            {
+                "test_name": "CBC",
+                "parameter": "HAEMOGLOBIN",
+                "result_value": "13.2",
+                "unit": "mg/dl",
+                "reference_range": "12.0-15.5",
+                "report_date": "20/11/2026",
+                "evidence_text": "HAEMOGLOBIN : 13.2 mg/dl",
+                "needs_review": False,
+                "review_reason": None,
+            }
+        ],
+        "warnings": [],
+    }
+    fake_client = _FakeGenaiClient(response_text=json.dumps(payload))
+    pdf_data = _sample_pdf_data(
+        pages=[(1, "HAEMOGLOBIN mg/dl 12.0-15.5\nRETICULOCYTE D.74 %", True)],
+        filename="saropals.jpg",
+    )
+    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"fake-jpeg"
+
+    result = extract_structured_medical_data(
+        pdf_data,
+        "lab_report",
+        settings=_test_settings(),
+        client=fake_client,  # type: ignore[arg-type]
+        visual_pages=[jpeg_bytes],
+    )
+
+    assert result.extracted_fields.lab_results[0].result_value == "13.2"
+    contents = fake_client.models.calls[0]["contents"]
+    assert isinstance(contents, list)
+    assert len(contents) == 2
+    assert "VISION CROSS-CHECK FOR MEDICAL ACCURACY" in contents[0].text
+    assert contents[1].inline_data.mime_type == "image/jpeg"
+    assert contents[1].inline_data.data == jpeg_bytes

@@ -1,5 +1,6 @@
 from datetime import date
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -18,6 +19,7 @@ def get_health_trend(
     end_date: Annotated[date | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
+    profile_id: Annotated[UUID | None, Query()] = None,
 ) -> dict[str, Any]:
     if not test_name.strip():
         raise HTTPException(status_code=422, detail="test_name must not be blank")
@@ -31,4 +33,5 @@ def get_health_trend(
         end_date=end_date,
         limit=limit,
         offset=offset,
+        profile_id=profile_id,
     )
