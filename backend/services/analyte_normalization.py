@@ -90,6 +90,8 @@ _ANALYTE_ALIASES: dict[str, str] = {
     "white blood cell": "wbc_count",
     "white blood cell count": "wbc_count",
     "plt": "platelet_count",
+    "platelet plt": "platelet_count",
+    "platelet count plt": "platelet_count",
     "platelet": "platelet_count",
     "platelets": "platelet_count",
     "platelet count": "platelet_count",

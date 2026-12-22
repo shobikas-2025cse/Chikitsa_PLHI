@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from backend.config import get_settings
+from backend.services.analyte_normalization import normalize_analyte_identity, normalize_token
 from backend.services.health_timeline_service import (
     ID_BATCH_SIZE, HealthTimelineService, _chunks, _fetch_all_pages,
 )
@@ -126,6 +127,53 @@ class ResponseValidationFailure(Exception):
         super().__init__(category)
 
 
+def _lab_lookup(question: str) -> tuple[str, str] | None:
+    match = re.fullmatch(
+        r"(?:(?:what is|what was|show me|show|give me) )?(?:(?:my|the|latest) )*"
+        r"(.+?)(?: result| level)?(?: (?:of|in|from|for) (.+))?",
+        normalize_token(question),
+    )
+    if not match:
+        return None
+    test, target = match.groups()
+    if not target and normalize_token(question) == f"what is {test}":
+        return None  # A definition question does not request a personal result.
+    identity = normalize_analyte_identity(test)
+    if identity.measurement_type in {"unknown", "custom"}:
+        return None
+    target = re.sub(r"^(?:my |the )", "", target or "")
+    target = re.sub(r"(?:^| )(?:lab )?report$", "", target).removesuffix(" s")
+    return identity.analyte_id, target
+
+
+def _verified_result(records, lookup, profile_name):
+    analyte, target = lookup
+    for row in records:  # Timeline is ordered newest first.
+        if normalize_analyte_identity(row.get("test_name")).analyte_id != analyte:
+            continue
+        doc = row.get("source_document") or {}
+        labels = (profile_name, doc.get("display_name"), doc.get("file_name"))
+        if target and not any(f" {target} " in f" {normalize_token(label).replace('_', ' ')} " for label in labels):
+            continue
+        if row.get("value") in (None, ""):
+            continue
+        date = row.get("report_date")
+        when = f" on {date}" if date else " (undated report)"
+        value = f"{row['value']} {row.get('unit') or ''}".strip()
+        return {
+            "answer": f"{row['test_name']}{when}: {value}.\n\n{MEDICAL_SAFETY_NOTE}",
+            "sources": [{
+                "record_id": str(row["id"]), "report_name": doc.get("file_name"),
+                "report_date": date, "test_name": row["test_name"],
+            }],
+            "sufficient_information": True,
+        }
+    return {
+        "answer": "I couldn't find that verified result in the selected profile. Check the profile and confirm the test value in Document Library.",
+        "sources": [], "sufficient_information": False,
+    }
+
+
 class CopilotService:
     """Ground Gemini answers in verified records fetched under the user's JWT."""
 
@@ -144,7 +192,8 @@ class CopilotService:
         settings = get_settings()
         configured_key = settings.gemini_api_key
         api_key = configured_key.get_secret_value().strip() if configured_key else None
-        if not api_key or api_key.strip().lower() == "your-gemini-api-key":
+        lookup = _lab_lookup(question) if profile_id and not MEDICAL_ADVICE_REQUEST.search(question) else None
+        if not lookup and (not api_key or api_key.strip().lower() == "your-gemini-api-key"):
             raise HTTPException(
                 status_code=503,
                 detail="The health copilot is not configured. Set GEMINI_API_KEY on the backend.",
@@ -153,7 +202,7 @@ class CopilotService:
         # Reuse the existing explicit profile -> document -> verified record scoping.
         try:
             records, _ = HealthTimelineService.get_verified_records(
-                supabase, user_id, limit=MAX_CONTEXT_RECORDS, offset=0, profile_id=profile_id
+                supabase, user_id, limit=None if lookup else MAX_CONTEXT_RECORDS, offset=0, profile_id=profile_id
             )
         except HTTPException as exc:
             logger.warning("copilot_failure category=record_retrieval status=%s", exc.status_code)
@@ -162,8 +211,11 @@ class CopilotService:
         try:
             profile_rows = _fetch_all_pages(
                 lambda: supabase.table("health_profiles")
-                .select("id", count="exact").eq("user_id", user_id)
+                .select("id, full_name", count="exact").eq("user_id", user_id)
             )
+            if lookup:
+                name = next((r.get("full_name") for r in profile_rows if str(r["id"]) == str(profile_id)), None)
+                return _verified_result(records, lookup, name)
             owned_profile_ids = list(dict.fromkeys(
                 str(row["id"]) for row in profile_rows if row.get("id")
             ))

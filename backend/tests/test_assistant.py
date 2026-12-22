@@ -266,6 +266,27 @@ class AssistantEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["session"]
 
+    def test_profile_platelet_lookup_without_provider(self):
+        self.client.tables["health_profiles"][0]["full_name"] = "Surya Kumar"
+        rows = self.client.tables["health_records"]
+        rows[0].update(test_name="Platelet (PLT)", value=245, unit="K/uL")
+        rows[1].update(test_name="PLATELET COUNT")
+        rows.extend(dict(rows[0], id=f"z{i}", test_name="WBC") for i in range(105))
+        with patch("backend.services.copilot_service.get_settings", return_value=SimpleNamespace(gemini_api_key=None)):
+            for target in ("surya", "another"):
+                response = self.http.post("/api/v1/assistant/chat", json={
+                    "question": f"what is the platelet count of {target} report",
+                    "profile_id": PROFILE_ID,
+                })
+                self.assertEqual(response.status_code, 200, response.text)
+                data = response.json()
+                self.assertEqual(data["sufficient_information"], target == "surya")
+                if target == "surya":
+                    self.assertIn("245 K/uL", data["answer"])
+                    self.assertEqual(data["sources"][0]["record_id"], "r1")
+                else:
+                    self.assertEqual(data["sources"], [])
+
     def test_authenticated_chat_preserves_contract_and_persists_sources(self):
         response = self.http.post("/api/v1/assistant/chat", json={"question": "What is my glucose result?"})
         self.assertEqual(response.status_code, 200, response.text)

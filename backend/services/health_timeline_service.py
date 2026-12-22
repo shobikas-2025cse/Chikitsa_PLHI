@@ -43,7 +43,7 @@ class HealthTimelineService:
         supabase: Any,
         user_id: str,
         *,
-        limit: int = 50,
+        limit: int | None = 50,
         offset: int = 0,
         profile_id: UUID | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
@@ -158,4 +158,4 @@ class HealthTimelineService:
             reverse=True,
         )
         total = len(result)
-        return result[offset : offset + limit], total
+        return result[offset : None if limit is None else offset + limit], total
