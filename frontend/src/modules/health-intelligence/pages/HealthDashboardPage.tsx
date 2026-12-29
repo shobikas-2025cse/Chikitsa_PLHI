@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
+import { ShareButton } from '../../../sharing/ShareButton';
 import {
   Activity,
   BotMessageSquare,
@@ -134,6 +135,7 @@ export function HealthDashboardPage() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {activeProfile && <ShareButton profile={activeProfile} />}
             {profiles.length > 1 ? (
               <select
                 aria-label="Filter dashboard by health profile"

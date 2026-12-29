@@ -1,3 +1,4 @@
+import { ShareButton } from '../../../sharing/ShareButton';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Archive,
@@ -261,6 +262,8 @@ export function FamilyProfilesPage() {
         title="Family Health Profiles"
         subtitle="Manage individual health profiles for yourself and family members under one account with strict record isolation."
         actions={
+          <div className="flex flex-wrap gap-2">
+          <ShareButton />
           <button
             type="button"
             onClick={openAddForm}
@@ -269,6 +272,7 @@ export function FamilyProfilesPage() {
             <UserPlus className="h-4 w-4" aria-hidden="true" />
             Add Family Member
           </button>
+          </div>
         }
       />
 
@@ -634,6 +638,7 @@ export function FamilyProfilesPage() {
                   >
                     {isActive ? 'Currently Active' : 'Switch to Profile'}
                   </button>
+                  <ShareButton profile={profile} />
 
                   <div className="flex items-center gap-2">
                     <button
