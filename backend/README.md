@@ -15,6 +15,8 @@ Copy-Item backend/.env.example backend/.env
 
 Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `APP_ENVIRONMENT`, and `CORS_ALLOWED_ORIGINS` in `backend/.env`. Use the shared project's anon/public key, never a service-role key. `.env` files are ignored by the repository Git configuration.
 
+The authenticated Personal Health Copilot also requires `GEMINI_API_KEY`. Create a Gemini Developer API key and set it only in `backend/.env` or your deployment secret manager; never expose it to the frontend or commit a real key. Install backend dependencies with `python -m pip install -r backend/requirements.txt`. The Copilot currently uses the `google-genai` Python SDK and the `gemini-3.8-flash` model.
+
 `CORS_ALLOWED_ORIGINS` is required and accepts comma-separated exact origins without paths. Configure `http://localhost:5173` explicitly for local development. In production, set `APP_ENVIRONMENT=production` and configure only the deployed frontend's HTTPS origin(s); localhost, wildcard, HTTP, and malformed origins are rejected. Bearer-token requests do not use browser cookies, so CORS credentials are disabled. Methods and headers are restricted to the API's expected HTTP methods and `Authorization`, `Content-Type`, and `Accept`.
 
 ## Run
@@ -26,6 +28,12 @@ uvicorn backend.main:app --reload
 ```
 
 The API prefix is `/api/v1`; the public health check is `GET http://localhost:8000/api/v1/health`. OpenAPI is at `/docs`.
+
+The Personal Health Copilot endpoint is `POST /api/v1/assistant/chat` and requires a Supabase bearer access token. It accepts `{"question": "..."}` and returns an answer, whether the verified evidence was sufficient, and source references.
+
+Persistent Copilot history adds `GET /api/v1/assistant/sessions`, `GET /api/v1/assistant/sessions/{session_id}`, `POST /api/v1/assistant/sessions`, and `DELETE /api/v1/assistant/sessions/{session_id}`. Chat accepts an optional `session_id` to continue an owned session and returns the session ID with the existing answer fields. List and detail endpoints accept bounded `limit` and nonnegative `offset` parameters.
+
+Before using persistent history against Supabase, review and manually apply `database/migrations/20261209_chat_history.sql` to the intended project. The migration is not executed by the application or test suite; this repository change does not mean the live database has been migrated.
 
 ## Team integration
 

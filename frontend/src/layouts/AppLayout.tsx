@@ -1,15 +1,28 @@
 import { useState } from 'react';
-import { NavLink, Outlet } from 'react-router-dom';
+import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Activity,
   BotMessageSquare,
   CalendarClock,
+  FileUp,
+  FolderOpen,
+  GitCompareArrows,
   HeartPulse,
+  LineChart,
+  LogOut,
   Menu,
   ShieldCheck,
+  UserCheck,
+  Users,
   X,
 } from 'lucide-react';
-import { isMockModeEnabled } from '../services/apiClient';
+import { useAuth } from '../auth';
+import {
+  ActiveProfileProvider,
+  formatProfileDemographics,
+  formatRelationshipLabel,
+  useActiveProfile,
+} from '../modules/health-intelligence/context/ActiveProfileContext';
 
 interface NavItem {
   to: string;
@@ -23,32 +36,138 @@ const healthIntelligenceNavItems: NavItem[] = [
   {
     to: '/health',
     label: 'Health Dashboard',
-    description: 'Overview & key metrics',
+    description: 'Summary & recent records',
     icon: Activity,
     end: true,
   },
   {
+    to: '/health/documents/new',
+    label: 'Upload Document',
+    description: 'Upload PDF or image reports',
+    icon: FileUp,
+  },
+  {
+    to: '/health/documents',
+    label: 'Document Library',
+    description: 'Uploaded files & statuses',
+    icon: FolderOpen,
+  },
+  {
     to: '/health/timeline',
     label: 'Health Timeline',
-    description: 'Chronological records',
+    description: 'Chronological reports',
     icon: CalendarClock,
+  },
+  {
+    to: '/health/comparison',
+    label: 'Report Comparison',
+    description: 'Previous vs. latest',
+    icon: GitCompareArrows,
+  },
+  {
+    to: '/health/trends',
+    label: 'Health Trends',
+    description: 'Historical charts',
+    icon: LineChart,
   },
   {
     to: '/health/copilot',
     label: 'Personal Copilot',
-    description: 'Record-grounded Q&A',
+    description: 'Q&A & chat history',
     icon: BotMessageSquare,
+  },
+  {
+    to: '/health/profiles',
+    label: 'Family Members',
+    description: 'Manage member profiles',
+    icon: Users,
   },
 ];
 
-export function AppLayout() {
+function AppLayoutShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const demoMode = isMockModeEnabled();
+  const [signingOut, setSigningOut] = useState(false);
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
+  const {
+    profiles,
+    activeProfileId,
+    activeProfile,
+    setActiveProfileId,
+  } = useActiveProfile();
+
+  const fullName =
+    typeof user?.user_metadata?.full_name === 'string' &&
+    user.user_metadata.full_name.trim()
+      ? user.user_metadata.full_name.trim()
+      : null;
+
+  const handleLogout = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    try {
+      await logout();
+      setMobileMenuOpen(false);
+      navigate('/login', { replace: true });
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
+  const renderProfileSwitcher = (onNavigate?: () => void) => (
+    <div className="mb-4 rounded-xl border border-[#D4E4DC] bg-[#F7F8F4] p-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold tracking-wider text-[#52645C] uppercase">
+          Active Profile
+        </span>
+        <NavLink
+          to="/health/profiles"
+          onClick={onNavigate}
+          className="text-[11px] font-semibold text-[#3F806F] hover:underline"
+        >
+          Manage
+        </NavLink>
+      </div>
+      {profiles.length > 0 ? (
+        <div className="mt-2 space-y-1.5">
+          <select
+            aria-label="Switch active family health profile"
+            value={activeProfileId}
+            onChange={(event) => {
+              setActiveProfileId(event.target.value);
+              onNavigate?.();
+            }}
+            className="w-full rounded-lg border border-[#D8E0DA] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#283A35] focus:border-[#3F806F] focus:outline-none"
+          >
+            {profiles.map((profile) => (
+              <option key={profile.id} value={profile.id}>
+                {profile.full_name} ({formatRelationshipLabel(profile.relationship)})
+              </option>
+            ))}
+          </select>
+          {activeProfile ? (
+            <p className="truncate text-[11px] text-[#78847E]">
+              {formatProfileDemographics(activeProfile)}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <NavLink
+          to="/health/profiles"
+          onClick={onNavigate}
+          className="mt-1.5 block text-xs font-medium text-[#3F806F] hover:underline"
+        >
+          + Add family health profile
+        </NavLink>
+      )}
+    </div>
+  );
 
   const renderNavLinks = (onNavigate?: () => void) => (
-    <nav aria-label="Primary health intelligence navigation" className="space-y-1">
-      <p className="px-3 pb-1 text-xs font-semibold tracking-wider text-slate-400 uppercase">
-        Longitudinal Memory
+    <nav aria-label="Health intelligence navigation" className="space-y-1">
+      {renderProfileSwitcher(onNavigate)}
+      <p className="px-3 pb-1 text-xs font-semibold tracking-wider text-[#78847E] uppercase">
+        Health Memory
       </p>
       {healthIntelligenceNavItems.map((item) => {
         const Icon = item.icon;
@@ -61,8 +180,8 @@ export function AppLayout() {
             className={({ isActive }) =>
               `group flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
                 isActive
-                  ? 'bg-teal-50 font-semibold text-teal-800 ring-1 ring-teal-200/80'
-                  : 'font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  ? 'bg-[#E5EEE7] font-semibold text-[#283A35] ring-1 ring-[#D4E4DC]'
+                  : 'font-medium text-[#78847E] hover:bg-[#F7F8F4] hover:text-[#283A35]'
               }`
             }
           >
@@ -71,18 +190,14 @@ export function AppLayout() {
                 <Icon
                   className={`h-4 w-4 shrink-0 ${
                     isActive
-                      ? 'text-teal-600'
-                      : 'text-slate-400 group-hover:text-slate-600'
+                      ? 'text-[#3F806F]'
+                      : 'text-[#78847E] group-hover:text-[#3F806F]'
                   }`}
                   aria-hidden="true"
                 />
                 <div className="min-w-0">
                   <div className="truncate">{item.label}</div>
-                  <div
-                    className={`truncate text-xs ${
-                      isActive ? 'text-teal-700/80' : 'text-slate-400'
-                    }`}
-                  >
+                  <div className="truncate text-xs text-[#78847E]">
                     {item.description}
                   </div>
                 </div>
@@ -94,20 +209,48 @@ export function AppLayout() {
     </nav>
   );
 
+  const renderAccountFooter = () => (
+    <div className="space-y-3 border-t border-[#E5E9E5] p-4">
+      <div className="rounded-lg border border-[#D4E4DC] bg-[#F7F8F4] p-3">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[#283A35]">
+          <UserCheck className="h-4 w-4 shrink-0 text-[#3F806F]" aria-hidden="true" />
+          <span className="truncate">{fullName || user?.email || 'Signed in'}</span>
+        </div>
+        {fullName && user?.email ? (
+          <p className="mt-0.5 truncate text-xs text-[#78847E]">{user.email}</p>
+        ) : null}
+        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-[#78847E]">
+          <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#3F806F]" aria-hidden="true" />
+          <span>Verified Records Only</span>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => void handleLogout()}
+        disabled={signingOut}
+        className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-[#E5E9E5] bg-[#FFFFFF] px-3 py-2 text-sm font-medium text-[#283A35] transition-colors hover:border-[#D4E4DC] hover:bg-[#E5EEE7] disabled:opacity-50"
+      >
+        <LogOut className="h-4 w-4 text-[#3F806F]" aria-hidden="true" />
+        {signingOut ? 'Signing out...' : 'Sign Out'}
+      </button>
+    </div>
+  );
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 lg:flex">
+    <div className="min-h-screen bg-[#F7F8F4] text-[#283A35] lg:flex">
       {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-68 lg:shrink-0 lg:flex-col lg:border-r lg:border-slate-200 lg:bg-white">
-        <div className="flex h-16 items-center gap-2.5 border-b border-slate-200 px-5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-teal-600 text-white">
+      <aside className="hidden lg:flex lg:w-72 lg:shrink-0 lg:flex-col lg:border-r lg:border-[#E5E9E5] lg:bg-[#FFFFFF]">
+        <div className="flex h-16 items-center gap-3 border-b border-[#E5E9E5] px-5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#3F806F] text-white">
             <HeartPulse className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <div className="text-base font-semibold tracking-tight text-slate-900">
+            <div className="text-base font-semibold tracking-tight text-[#283A35]">
               Chikitsa
             </div>
-            <div className="text-xs text-slate-500">
-              Health Intelligence
+            <div className="text-xs text-[#78847E]">
+              Longitudinal Health Memory
             </div>
           </div>
         </div>
@@ -116,35 +259,23 @@ export function AppLayout() {
           {renderNavLinks()}
         </div>
 
-        <div className="border-t border-slate-200 p-4">
-          <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-              <ShieldCheck className="h-4 w-4 text-teal-600" aria-hidden="true" />
-              <span>Stages 7–8 Module</span>
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-slate-500">
-              {demoMode
-                ? 'Demo mode active. Sample records are labelled and never represent real patients.'
-                : 'Connected to verified backend API.'}
-            </p>
-          </div>
-        </div>
+        {renderAccountFooter()}
       </aside>
 
       {/* Mobile Header */}
-      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-slate-200 bg-white px-4 lg:hidden">
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[#E5E9E5] bg-[#FFFFFF] px-4 lg:hidden">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600 text-white">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#3F806F] text-white">
             <HeartPulse className="h-4 w-4" aria-hidden="true" />
           </div>
-          <span className="text-sm font-semibold text-slate-900">Chikitsa</span>
+          <span className="text-sm font-semibold text-[#283A35]">Chikitsa</span>
         </div>
         <button
           type="button"
           onClick={() => setMobileMenuOpen((prev) => !prev)}
           aria-expanded={mobileMenuOpen}
           aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-          className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+          className="inline-flex items-center justify-center rounded-lg border border-[#E5E9E5] p-2 text-[#283A35] hover:bg-[#F7F8F4]"
         >
           {mobileMenuOpen ? (
             <X className="h-5 w-5" aria-hidden="true" />
@@ -158,17 +289,17 @@ export function AppLayout() {
       {mobileMenuOpen ? (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div
-            className="fixed inset-0 bg-slate-900/30"
+            className="fixed inset-0 bg-[#283A35]/30"
             onClick={() => setMobileMenuOpen(false)}
             aria-hidden="true"
           />
-          <aside className="relative z-50 flex h-full w-72 max-w-[85vw] flex-col bg-white shadow-xl">
-            <div className="flex h-14 items-center justify-between border-b border-slate-200 px-4">
+          <aside className="relative z-50 flex h-full w-72 max-w-[85vw] flex-col bg-[#FFFFFF] shadow-xl">
+            <div className="flex h-14 items-center justify-between border-b border-[#E5E9E5] px-4">
               <div className="flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600 text-white">
+                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#3F806F] text-white">
                   <HeartPulse className="h-4 w-4" aria-hidden="true" />
                 </div>
-                <span className="text-sm font-semibold text-slate-900">
+                <span className="text-sm font-semibold text-[#283A35]">
                   Chikitsa
                 </span>
               </div>
@@ -176,7 +307,7 @@ export function AppLayout() {
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
                 aria-label="Close navigation menu"
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                className="rounded-lg p-1.5 text-[#78847E] hover:bg-[#F7F8F4]"
               >
                 <X className="h-5 w-5" aria-hidden="true" />
               </button>
@@ -184,6 +315,7 @@ export function AppLayout() {
             <div className="flex-1 overflow-y-auto px-3 py-4">
               {renderNavLinks(() => setMobileMenuOpen(false))}
             </div>
+            {renderAccountFooter()}
           </aside>
         </div>
       ) : null}
@@ -195,5 +327,13 @@ export function AppLayout() {
         </div>
       </main>
     </div>
+  );
+}
+
+export function AppLayout() {
+  return (
+    <ActiveProfileProvider>
+      <AppLayoutShell />
+    </ActiveProfileProvider>
   );
 }

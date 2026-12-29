@@ -1,0 +1,38 @@
+-- Verified schema notes for Chikitsa Stages 7–8.
+--
+-- This file intentionally contains no CREATE TABLE statements. The core health
+-- schema below was supplied for backend integration, but this repository has
+-- no health-table migration or authoritative DDL from which to verify the
+-- remaining SQL types, nullability, defaults, constraints, or deployed RLS.
+-- Do not apply this comment-only file as a migration.
+--
+-- Existing public.health_profiles columns:
+--   id uuid PRIMARY KEY
+--   user_id uuid REFERENCES auth.users(id)
+--   full_name, date_of_birth, gender, created_at (types not recorded here)
+--
+-- Existing public.medical_documents columns:
+--   id uuid PRIMARY KEY
+--   profile_id REFERENCES public.health_profiles(id)
+--   document_type, file_name, storage_path, report_date,
+--   extraction_status, extracted_data, created_at (types not recorded here)
+--
+-- Existing public.health_records columns:
+--   id uuid PRIMARY KEY
+--   document_id REFERENCES public.medical_documents(id)
+--   test_name, value, unit, reference_min, reference_max, status,
+--   created_at (types not recorded here)
+--   verified boolean DEFAULT false
+--
+-- Relationship path used by user-scoped API queries:
+--   auth.users.id -> health_profiles.user_id
+--   health_profiles.id -> medical_documents.profile_id
+--   medical_documents.id -> health_records.document_id
+--
+-- RLS policies for these existing health tables are not defined in checked-in
+-- project files and must be verified in the shared Supabase project.
+--
+-- The separate, executable chat history migration is:
+--   database/migrations/20261209_chat_history.sql
+-- Review and apply that migration explicitly if chat-history persistence is
+-- required; the API does not run migrations automatically.

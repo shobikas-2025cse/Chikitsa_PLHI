@@ -1,4 +1,6 @@
 import axios, { AxiosError, AxiosInstance } from 'axios';
+import { getAccessToken } from '../auth/accessTokenProvider';
+export { setAccessTokenProvider, type AccessTokenProvider } from '../auth/accessTokenProvider';
 
 /**
  * Base URL for the Chikitsa FastAPI backend, configured via environment variable.
@@ -15,18 +17,22 @@ export interface ApiErrorPayload {
 
 export const apiClient: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15000,
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
     Accept: 'application/json',
   },
 });
 
+apiClient.interceptors.request.use(async (config) => {
+  const accessToken = await getAccessToken();
+  config.headers.Authorization = `Bearer ${accessToken}`;
+  return config;
+});
+
 /**
  * Central response interceptor normalizing API errors.
- * Note: Authentication headers or HttpOnly session credentials should be attached
- * by the shared project auth provider when integrated; never persist sensitive
- * health data in browser localStorage.
+ * Sensitive health data and bearer tokens are never persisted in browser storage.
  */
 apiClient.interceptors.response.use(
   (response) => response,

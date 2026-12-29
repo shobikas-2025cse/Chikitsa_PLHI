@@ -6,5 +6,53 @@ dist/
 .venv/
 venv/
 __pycache__/
-*.pyc
+*.py[cod]
 .pytest_cache/
+
+# Local credentials and developer configuration
+.envrc
+*.pem
+*.key
+*.p12
+*.pfx
+.vercel/
+*.local
+
+# Local medical data and exports
+uploads/
+medical-documents/
+patient-data/
+private-data/
+*.dcm
+*.dicom
+*.pdf
+*.sqlite*
+*.db
+
+# OCR caches and downloaded models
+.paddleocr/
+.paddlex/
+inference_models/
+*.pdparams
+*.pdmodel
+*.pdiparams
+*.onnx
+
+# Temporary files, build and test output
+.cache/
+.vite/
+.ruff_cache/
+.mypy_cache/
+*.tsbuildinfo
+*.log
+*.tmp
+*.bak
+*.swp
+.coverage
+coverage/
+htmlcov/
+playwright-report/
+test-results/
+build/
+Thumbs.db
+.DS_Store

@@ -3,12 +3,20 @@
 @layer base {
   :root {
     color-scheme: light;
+    --chikitsa-bg: #F7F8F4;
+    --chikitsa-secondary: #E5EEE7;
+    --chikitsa-primary: #3F806F;
+    --chikitsa-pale-green: #D4E4DC;
+    --chikitsa-text: #283A35;
+    --chikitsa-muted: #78847E;
+    --chikitsa-card: #FFFFFF;
+    --chikitsa-border: #E5E9E5;
   }
 
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
       sans-serif;
-    background-color: #f8fafc;
-    color: #0f172a;
+    background-color: #F7F8F4;
+    color: #283A35;
   }
 }

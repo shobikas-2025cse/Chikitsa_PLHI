@@ -1,4 +1,7 @@
-﻿from typing import Annotated
+﻿import time
+from typing import Annotated
+
+import httpx
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -26,7 +29,15 @@ def get_authenticated_user(
     ):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Bearer access token required", headers={"WWW-Authenticate": "Bearer"})
     try:
-        response = get_supabase_client().auth.get_user(credentials.credentials)
+        auth = get_supabase_client().auth
+        try:
+            response = auth.get_user(credentials.credentials)
+        except (AuthRetryableError, httpx.TransportError, AuthApiError) as error:
+            if isinstance(error, AuthApiError) and error.status not in {500, 502, 503, 504}:
+                raise
+            # Retry only the read-only identity check, never the dashboard action.
+            time.sleep(0.25)
+            response = auth.get_user(credentials.credentials)
         user = response.user if response is not None else None
     except (AuthInvalidJwtError, UserDoesntExist) as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired access token", headers={"WWW-Authenticate": "Bearer"}) from exc
