@@ -4,18 +4,18 @@ Shared FastAPI foundation for team modules. The app uses the shared Supabase pro
 
 ## Setup
 
-Use Python 3.10 or newer. From the repository root:
+Use Python 3.11.9 or follow the [Docker quick start](../README.md). From the repository root:
 
 ```powershell
-py -m venv backend/.venv
+py -3.11 -m venv backend/.venv
 .\backend\.venv\Scripts\Activate.ps1
 python -m pip install -r backend/requirements.txt
-Copy-Item backend/.env.example backend/.env
+if (!(Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
 ```
 
 Set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `APP_ENVIRONMENT`, and `CORS_ALLOWED_ORIGINS` in `backend/.env`. Use the shared project's anon/public key, never a service-role key. `.env` files are ignored by the repository Git configuration.
 
-The authenticated Personal Health Copilot also requires `GEMINI_API_KEY`. Create a Gemini Developer API key and set it only in `backend/.env` or your deployment secret manager; never expose it to the frontend or commit a real key. Install backend dependencies with `python -m pip install -r backend/requirements.txt`. The Copilot currently uses the `google-genai` Python SDK and the `gemini-3.8-flash` model.
+The authenticated Personal Health Copilot also requires `GEMINI_API_KEY`. Create a Gemini Developer API key and set it only in `backend/.env` or your deployment secret manager; never expose it to the frontend or commit a real key. Install backend dependencies with `python -m pip install -r backend/requirements.txt`. The Copilot currently uses the `google-genai` Python SDK and the `gemini-3.5-flash-lite` model.
 
 `CORS_ALLOWED_ORIGINS` is required and accepts comma-separated exact origins without paths. Configure `http://localhost:5173` explicitly for local development. In production, set `APP_ENVIRONMENT=production` and configure only the deployed frontend's HTTPS origin(s); localhost, wildcard, HTTP, and malformed origins are rejected. Bearer-token requests do not use browser cookies, so CORS credentials are disabled. Methods and headers are restricted to the API's expected HTTP methods and `Authorization`, `Content-Type`, and `Accept`.
 

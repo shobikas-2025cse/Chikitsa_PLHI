@@ -1,4 +1,4 @@
-﻿.env
+.env
 .env.*
 !.env.example
 node_modules/
@@ -56,3 +56,26 @@ test-results/
 build/
 Thumbs.db
 .DS_Store
+
+# Developer tools, local reports and backups
+.idea/
+.vscode/
+*.code-workspace
+*.crt
+*.cer
+*.jks
+*.env
+credentials*.json
+service-account*.json
+medical-reports/
+reports/
+exports/
+backups/
+*.dump
+*.sql.gz
+*.backup
+*.sql
+!database/**/*.sql
+!docs/**/*.sql
+!database/schema.sql
+.paddle/

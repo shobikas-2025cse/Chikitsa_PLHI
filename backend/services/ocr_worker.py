@@ -10,6 +10,7 @@ import atexit
 import base64
 from io import BytesIO
 import json
+import logging
 import os
 from queue import Empty, Queue
 import subprocess
@@ -19,6 +20,8 @@ from typing import Any
 
 import numpy as np
 from PIL import Image, ImageOps
+
+logger = logging.getLogger("uvicorn.error")
 
 MAX_OCR_IMAGE_DIMENSION = 1600
 HIGH_DETAIL_OCR_DIMENSION = 2000
@@ -328,9 +331,19 @@ def run_isolated_ocr(
     )
 
 
-def warmup_ocr_worker(*, timeout_seconds: float = 45.0) -> bool:
+def warmup_ocr_worker(*, timeout_seconds: float = 240.0) -> bool:
     """Preload the isolated PaddleOCR worker so uploads skip cold-start latency."""
-    return _worker_client.warmup(timeout_seconds=timeout_seconds)
+    logger.info("Starting CPU OCR worker. First use may download PaddleX models.")
+    try:
+        ready = _worker_client.warmup(timeout_seconds=timeout_seconds)
+    except OSError as exc:
+        logger.error("Cannot start OCR subprocess (%s)", type(exc).__name__)
+        return False
+    if ready:
+        logger.info("CPU OCR worker ready")
+    else:
+        logger.error("OCR warmup failed. Check model connectivity, cache permissions and memory. OCR will retry on demand.")
+    return ready
 
 
 def shutdown_ocr_worker() -> None:
@@ -355,6 +368,7 @@ def _worker_main() -> None:
         nonlocal engine
         if engine is None:
             engine = PaddleOCR(
+                device="cpu",
                 text_detection_model_name=OCR_DETECTION_MODEL,
                 text_recognition_model_name=OCR_RECOGNITION_MODEL,
                 text_recognition_batch_size=OCR_REC_BATCH_SIZE,
