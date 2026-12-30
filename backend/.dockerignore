@@ -1,0 +1,11 @@
+**
+!requirements.txt
+!*.py
+!dependencies/*.py
+!routes/*.py
+!schemas/*.py
+!services/*.py
+!tests/*.py
+**/*credentials*.py
+**/secrets.py
+!integration_tests/*.py

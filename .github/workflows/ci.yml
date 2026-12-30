@@ -1,0 +1,87 @@
+name: CI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, 'feature/**']
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: sudo apt-get update && sudo apt-get install -y libgl1 libglib2.0-0 libgomp1
+      - run: python -m pip install -r backend/requirements.txt
+      - run: python -m pytest backend/tests -q
+        env:
+          SUPABASE_URL: https://example.invalid
+          SUPABASE_ANON_KEY: synthetic
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run lint
+      - name: Test doctor sharing in disposable PostgreSQL and Chrome
+        run: |
+          npm install --prefix "$RUNNER_TEMP/db" @electric-sql/pglite@0.6.4 playwright-core@1.66.1 jsqr@1.4.0 pngjs@7.0.0 --ignore-scripts --no-audit --no-fund
+          export NODE_PATH="$RUNNER_TEMP/db/node_modules"
+          node ../database/tests/doctor_shares.cjs
+          export VITE_PUBLIC_FRONTEND_URL=http://127.0.0.1:5199
+          export VITE_API_BASE_URL=http://127.0.0.1:8199/api/v1
+          export VITE_SUPABASE_URL=https://synthetic.supabase.co
+          export VITE_SUPABASE_ANON_KEY=synthetic
+          node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5199 --strictPort &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "$VITE_PUBLIC_FRONTEND_URL" >/dev/null
+          node tests/doctorShare.browser.cjs
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure isolated services
+        run: |
+          cp backend/.env.example backend/.env
+          cp frontend/.env.example frontend/.env
+          docker compose config --quiet
+      - run: docker compose build
+      - name: Check standalone images before mounting sources
+        run: |
+          for image in $(docker compose config --images); do
+            docker run --rm "$image" sh -ec 'test ! -f /app/.env && test ! -f /app/backend/.env'
+          done
+      - name: Exercise CPU OCR and populate the model volume
+        run: docker compose run --rm --no-deps backend python -m backend.tests.smoke_ocr
+      - name: Check services and browser origin
+        run: |
+          docker compose up --wait --wait-timeout 120
+          curl -fsS --retry 12 --retry-connrefused --retry-delay 2 http://localhost:5173/ | grep -q '/src/main.tsx'
+          curl -fsS -D - -o /dev/null -H 'Origin: http://localhost:5173' http://localhost:8000/api/v1/health | grep -i 'access-control-allow-origin: http://localhost:5173'
+          timeout 120 bash -c 'until docker compose logs backend | grep -q "CPU OCR worker ready"; do sleep 3; done'
+      - if: failure()
+        run: docker compose logs --tail 80
+      - if: always()
+        run: docker compose down --volumes

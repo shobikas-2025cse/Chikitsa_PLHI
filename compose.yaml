@@ -1,0 +1,47 @@
+services:
+  backend:
+    build: ./backend
+    init: true
+    env_file: ./backend/.env
+    environment:
+      WATCHFILES_FORCE_POLLING: "true"
+    command: python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/backend
+    ports:
+      - "${BIND_IP:-127.0.0.1}:8000:8000"
+    volumes:
+      - ./backend/api_router.py:/app/backend/api_router.py:ro
+      - ./backend/config.py:/app/backend/config.py:ro
+      - ./backend/main.py:/app/backend/main.py:ro
+      - ./backend/supabase_client.py:/app/backend/supabase_client.py:ro
+      - ./backend/dependencies:/app/backend/dependencies:ro
+      - ./backend/routes:/app/backend/routes:ro
+      - ./backend/schemas:/app/backend/schemas:ro
+      - ./backend/services:/app/backend/services:ro
+      - ./backend/tests:/app/backend/tests:ro
+      - ./backend/integration_tests:/app/backend/integration_tests:ro
+      - ocr_models:/home/chikitsa/.paddlex
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 25s
+  frontend:
+    build: ./frontend
+    init: true
+    env_file: ./frontend/.env
+    environment:
+      CHOKIDAR_USEPOLLING: "true"
+      CHOKIDAR_INTERVAL: "350"
+    ports:
+      - "${BIND_IP:-127.0.0.1}:5173:5173"
+    volumes:
+      - ./frontend/src:/app/src:ro
+      - ./frontend/tests:/app/tests:ro
+      - ./frontend/index.html:/app/index.html:ro
+      - ./frontend/vite.config.ts:/app/vite.config.ts:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+volumes:
+  ocr_models:

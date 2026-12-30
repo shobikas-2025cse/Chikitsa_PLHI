@@ -1,0 +1,13 @@
+**
+!package.json
+!package-lock.json
+!tsconfig*.json
+!index.html
+!vite.config.ts
+!eslint.config.js
+!vercel.json
+!src/**/*.ts
+!src/**/*.tsx
+!src/**/*.css
+!tests/*.mjs
+!tests/*.cjs
